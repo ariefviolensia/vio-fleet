@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-patch-9router"
+description = "Enables the patch_9router command without any pre-configured scope."
+commands.allow = ["patch_9router"]
+
+[[permission]]
+identifier = "deny-patch-9router"
+description = "Denies the patch_9router command without any pre-configured scope."
+commands.deny = ["patch_9router"]

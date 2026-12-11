@@ -149,6 +149,12 @@ const APP_COMMANDS: &[&str] = &[
   "delete_mcp_server",
   "test_mcp_server",
   "pick_local_attachment_files",
+  "get_account_gateway_status",
+  "update_account_gateway_server",
+  "get_router_inject_status",
+  "inject_9router",
+  "patch_9router",
+  "set_auto_inject_9router",
 ];
 
 fn main() {

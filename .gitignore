@@ -28,3 +28,4 @@ sync-server/data
 node_modules/
 dist/
 src-tauri/target/
+dist-artifact/

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-router-inject-status"
+description = "Enables the get_router_inject_status command without any pre-configured scope."
+commands.allow = ["get_router_inject_status"]
+
+[[permission]]
+identifier = "deny-get-router-inject-status"
+description = "Denies the get_router_inject_status command without any pre-configured scope."
+commands.deny = ["get_router_inject_status"]

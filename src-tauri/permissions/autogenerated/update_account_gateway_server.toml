@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-account-gateway-server"
+description = "Enables the update_account_gateway_server command without any pre-configured scope."
+commands.allow = ["update_account_gateway_server"]
+
+[[permission]]
+identifier = "deny-update-account-gateway-server"
+description = "Denies the update_account_gateway_server command without any pre-configured scope."
+commands.deny = ["update_account_gateway_server"]

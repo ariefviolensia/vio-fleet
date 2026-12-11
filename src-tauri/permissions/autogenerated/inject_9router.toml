@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-inject-9router"
+description = "Enables the inject_9router command without any pre-configured scope."
+commands.allow = ["inject_9router"]
+
+[[permission]]
+identifier = "deny-inject-9router"
+description = "Denies the inject_9router command without any pre-configured scope."
+commands.deny = ["inject_9router"]
