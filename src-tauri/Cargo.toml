@@ -34,6 +34,7 @@ hyper-util = { version = "0.1", features = ["client-proxy-system"] }
 tauri-plugin-notification = "2.8.1"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
 tauri = { version = "=2.12.6", features = ["unstable", "tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2.3.2"

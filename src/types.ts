@@ -253,6 +253,27 @@ export interface LocalMcpStatus {
   lastError?: string | null;
 }
 
+// Fork Arif tahap 2: suntik/patch 9Router.
+export interface RouterInjectStatus {
+  detected: boolean;
+  dbPath: string;
+  providerRegistered: boolean;
+  models: string[];
+  comboModels: string[];
+  autoInject: boolean;
+  lastInjectAt?: string | null;
+  patchStatus: string;
+  routerVersion?: string | null;
+  notes: string[];
+}
+
+export interface RouterActionResult {
+  ok: boolean;
+  action: string;
+  notes: string[];
+  status: RouterInjectStatus;
+}
+
 export interface McpDiscoveredToolInfo {
   name: string;
   description: string;

@@ -61,6 +61,8 @@ import type {
   NotificationClickTarget,
   PromptTemplate,
   LocalMcpStatus,
+  RouterActionResult,
+  RouterInjectStatus,
   McpServerConfig,
   McpToolTestResult,
   McpTransportKind,
@@ -284,6 +286,9 @@ type ModalMode =
       localMcpEnabledDraft: boolean;
       localMcpPortDraft: number;
       localMcpStatus?: LocalMcpStatus | null;
+      routerStatus?: RouterInjectStatus | null;
+      routerBusy?: boolean;
+      routerNotes?: string[];
       mcpNameDraft: string;
       mcpTransportDraft: McpTransportKind;
       mcpCommandDraft: string;
@@ -7432,6 +7437,28 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </div>
 
       <div class="mcp-section-box">
+        <div class="mcp-section-head">
+          <span class="mcp-section-title">9Router — Suntik &amp; Patch (Diehao-Arif)</span>
+          <span class="cu-perm-pill ${bModal.routerStatus?.providerRegistered ? "ok" : "warn"}">${bModal.routerStatus ? (bModal.routerStatus.providerRegistered ? "diehao terdaftar" : bModal.routerStatus.detected ? "belum disuntik" : "9Router tidak terdeteksi") : "memuat..."}</span>
+        </div>
+        <div class="modal-hint">
+          Model akun: ${escapeHtml((bModal.routerStatus?.models ?? []).join(", ") || "-")}<br/>
+          Combo muse-auto: ${escapeHtml((bModal.routerStatus?.comboModels ?? []).join(", ") || "-")}<br/>
+          Patch cookie Muse: ${escapeHtml(bModal.routerStatus?.patchStatus ?? "-")}${bModal.routerStatus?.routerVersion ? ` · 9Router v${escapeHtml(bModal.routerStatus.routerVersion)}` : ""}${bModal.routerStatus?.lastInjectAt ? `<br/>Terakhir suntik: ${escapeHtml(bModal.routerStatus.lastInjectAt)}` : ""}
+        </div>
+        <label class="modal-check-row">
+          <input id="router-auto-inject" class="setting-checkbox" type="checkbox" ${bModal.routerStatus?.autoInject ? "checked" : ""} ${saving || bModal.routerBusy ? "disabled" : ""} />
+          <span>Suntik otomatis saat aplikasi jalan (hanya bila 9Router lokal terdeteksi)</span>
+        </label>
+        <div class="mcp-btn-row">
+          <button id="router-inject-btn" class="mini-btn primary" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>${bModal.routerBusy ? "Memproses..." : "Suntik ke 9Router"}</button>
+          <button id="router-patch-btn" class="mini-btn" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>Patch 9Router</button>
+          <button id="router-refresh-btn" class="mini-btn" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>Refresh status</button>
+        </div>
+        ${(bModal.routerNotes ?? []).length ? `<div class="modal-hint">${(bModal.routerNotes ?? []).map((n) => escapeHtml(n)).join("<br/>")}</div>` : ""}
+      </div>
+
+      <div class="mcp-section-box">
         <div class="mcp-section-title">${tHtml("接入外部 MCP 工具（内置大脑自动调用）")}</div>
         <div class="skill-presets-row">
           <span class="skill-presets-label">${tHtml("预设：")}</span>
@@ -10763,6 +10790,9 @@ async function openBrainModal(initialTab: "model" | "computer" | "mcp" = "model"
     localMcpEnabledDraft: Boolean(lm?.enabled),
     localMcpPortDraft: lm?.port ?? 19732,
     localMcpStatus: null,
+    routerStatus: null,
+    routerBusy: false,
+    routerNotes: [],
     mcpNameDraft: "",
     mcpTransportDraft: "stdio",
     mcpCommandDraft: "",
@@ -10774,15 +10804,17 @@ async function openBrainModal(initialTab: "model" | "computer" | "mcp" = "model"
   await setModal(targetModal);
   if (!isMobilePlatform(snapshot?.platform)) {
     try {
-      const [perms, mcpSt] = await Promise.all([
+      const [perms, mcpSt, routerSt] = await Promise.all([
         invoke<DesktopPermissionStatus>("check_desktop_control_permissions"),
         invoke<LocalMcpStatus>("get_local_mcp_status"),
+        invoke<RouterInjectStatus>("get_router_inject_status").catch(() => null),
       ]);
       if (modal === targetModal) {
         targetModal.cuPerms = perms;
         targetModal.localMcpStatus = mcpSt;
         targetModal.localMcpEnabledDraft = mcpSt.enabled;
         targetModal.localMcpPortDraft = mcpSt.port;
+        targetModal.routerStatus = routerSt;
         rerenderPreservingScroll();
       }
     } catch {}
@@ -19256,6 +19288,62 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     );
     void copyTextWithFlash(jsonSnippet, ev.currentTarget as HTMLButtonElement);
     showInlineNotice(t("已复制 MCP 配置 JSON"));
+  });
+
+  const runRouterAction = async (cmd: "inject_9router" | "patch_9router") => {
+    const cur = modal;
+    if (cur.kind !== "brain" || cur.routerBusy) return;
+    cur.routerBusy = true;
+    cur.error = undefined;
+    rerenderPreservingScroll();
+    try {
+      const res = await invoke<RouterActionResult>(cmd);
+      if (modal === cur) {
+        cur.routerStatus = res.status;
+        cur.routerNotes = res.notes;
+        showInlineNotice(cmd === "inject_9router" ? "Provider diehao disuntik ke 9Router" : "Patch 9Router selesai");
+      }
+    } catch (err) {
+      if (modal === cur) cur.error = String(err);
+    } finally {
+      cur.routerBusy = false;
+      if (modal === cur) rerenderPreservingScroll();
+    }
+  };
+  document.querySelector("#router-inject-btn")?.addEventListener("click", () => {
+    void runRouterAction("inject_9router");
+  });
+  document.querySelector("#router-patch-btn")?.addEventListener("click", () => {
+    void runRouterAction("patch_9router");
+  });
+  document.querySelector("#router-refresh-btn")?.addEventListener("click", () => {
+    const cur = modal;
+    if (cur.kind !== "brain") return;
+    void invoke<RouterInjectStatus>("get_router_inject_status")
+      .then((st) => {
+        if (modal === cur) {
+          cur.routerStatus = st;
+          rerenderPreservingScroll();
+        }
+      })
+      .catch((err) => {
+        if (modal === cur) cur.error = String(err);
+      });
+  });
+  document.querySelector<HTMLInputElement>("#router-auto-inject")?.addEventListener("change", (ev) => {
+    const cur = modal;
+    if (cur.kind !== "brain") return;
+    const enabled = (ev.currentTarget as HTMLInputElement).checked;
+    void invoke<RouterInjectStatus>("set_auto_inject_9router", { enabled })
+      .then((st) => {
+        if (modal === cur) {
+          cur.routerStatus = st;
+          rerenderPreservingScroll();
+        }
+      })
+      .catch((err) => {
+        if (modal === cur) cur.error = String(err);
+      });
   });
 
   document.querySelectorAll<HTMLButtonElement>("[data-mcp-preset]").forEach((btn) => {

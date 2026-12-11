@@ -1,6 +1,8 @@
 #[cfg(desktop)]
 mod account_gateway;
 #[cfg(desktop)]
+mod router_inject;
+#[cfg(desktop)]
 mod browser_bridge;
 mod desktop_tools;
 mod group_orchestrator;
@@ -1669,6 +1671,86 @@ async fn update_account_gateway_server(
   }
 }
 
+// Fork Arif tahap 2: tombol Suntik ke 9Router + Patch 9Router.
+#[tauri::command]
+async fn get_router_inject_status(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以查看 9Router 状态".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    Ok(serde_json::to_value(mgr.get_router_inject_status().await).map_err(|e| e.to_string())?)
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = mgr;
+    Err("9Router 注入仅支持桌面端".to_string())
+  }
+}
+
+#[tauri::command]
+async fn inject_9router(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以注入 9Router".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    mgr.inject_9router(&app).await.and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (app, mgr);
+    Err("9Router 注入仅支持桌面端".to_string())
+  }
+}
+
+#[tauri::command]
+async fn patch_9router(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以 patch 9Router".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    mgr.patch_9router(&app).await.and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (app, mgr);
+    Err("9Router patch 仅支持桌面端".to_string())
+  }
+}
+
+#[tauri::command]
+async fn set_auto_inject_9router(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  enabled: bool,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以配置 9Router 自动注入".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    mgr.set_auto_inject_9router(enabled).await.and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (mgr, enabled);
+    Err("9Router 注入仅支持桌面端".to_string())
+  }
+}
+
 #[tauri::command]
 async fn upsert_mcp_server(
   app: AppHandle,
@@ -3225,6 +3307,10 @@ pub fn run() {
       update_local_mcp_server,
       get_account_gateway_status,
       update_account_gateway_server,
+      get_router_inject_status,
+      inject_9router,
+      patch_9router,
+      set_auto_inject_9router,
       upsert_mcp_server,
       delete_mcp_server,
       test_mcp_server,

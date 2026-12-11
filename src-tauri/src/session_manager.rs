@@ -7292,8 +7292,36 @@ impl SessionManager {
         if gateway_cfg.enabled {
           self
             .account_gateway
-            .sync_with_config(Arc::clone(self), app.clone(), gateway_cfg)
+            .sync_with_config(Arc::clone(self), app.clone(), gateway_cfg.clone())
             .await;
+        }
+        // Fork Arif tahap 2: suntik otomatis ke 9Router lokal bila
+        // terdeteksi dan provider/combo belum mutakhir. Diam-diam,
+        // kegagalan hanya dicatat log, tidak mengganggu startup.
+        if gateway_cfg.enabled && gateway_cfg.auto_inject_9router {
+          let mgr_auto = Arc::clone(self);
+          let app_auto = app.clone();
+          tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let status = mgr_auto.get_router_inject_status().await;
+            if !status.detected {
+              return;
+            }
+            let expected = crate::router_inject::combo_models_for(
+              &status
+                .models
+                .iter()
+                .map(|m| m.trim_start_matches("diehao/").to_string())
+                .collect::<Vec<_>>(),
+            );
+            if status.provider_registered && status.combo_models == expected {
+              return;
+            }
+            match mgr_auto.inject_9router(&app_auto).await {
+              Ok(res) => eprintln!("[diehao-arif] suntik otomatis 9Router: {}", res.notes.join("; ")),
+              Err(e) => eprintln!("[diehao-arif] suntik otomatis 9Router gagal: {e}"),
+            }
+          });
         }
       }
       {
@@ -27621,6 +27649,99 @@ impl SessionManager {
       .sync_with_config(Arc::clone(self), app.clone(), next_cfg)
       .await;
     Ok((snap, self.account_gateway.status()))
+  }
+
+  // Fork Arif tahap 2: suntik/patch 9Router.
+  #[cfg(desktop)]
+  async fn router_models_and_cfg(
+    &self,
+  ) -> (Vec<String>, crate::storage::AccountGatewayConfig) {
+    let snap = self.get_snapshot().await;
+    let models = crate::account_gateway::build_gateway_models(
+      &snap.accounts,
+      &snap.custom_providers,
+    )
+    .into_iter()
+    .map(|m| m.model)
+    .collect();
+    (models, snap.settings.account_gateway.clone())
+  }
+
+  #[cfg(desktop)]
+  pub async fn get_router_inject_status(
+    &self,
+  ) -> crate::router_inject::RouterInjectStatus {
+    let (models, cfg) = self.router_models_and_cfg().await;
+    crate::router_inject::status(&models, cfg.auto_inject_9router, cfg.last_inject_9router_at)
+  }
+
+  #[cfg(desktop)]
+  pub async fn inject_9router(
+    self: &Arc<Self>,
+    app: &AppHandle,
+  ) -> Result<crate::router_inject::RouterActionResult, String> {
+    let (models, cfg) = self.router_models_and_cfg().await;
+    let notes = crate::router_inject::inject(&models, cfg.port, &cfg.token)?;
+    let stamp = crate::router_inject::inject_stamp();
+    {
+      let mut locked = self.inner.lock().await;
+      locked.store.settings.account_gateway.last_inject_9router_at = Some(stamp);
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+    }
+    self.emit_current_snapshot(app).await;
+    Ok(crate::router_inject::RouterActionResult {
+      ok: true,
+      action: "inject".to_string(),
+      notes,
+      status: self.get_router_inject_status().await,
+    })
+  }
+
+  #[cfg(desktop)]
+  pub async fn patch_9router(
+    self: &Arc<Self>,
+    app: &AppHandle,
+  ) -> Result<crate::router_inject::RouterActionResult, String> {
+    // Patch sesudah 9Router update: suntik ulang provider/combo
+    // (update bisa menimpanya) + patch cookie __Host-* Muse Web.
+    let mut notes = Vec::new();
+    match self.inject_9router(app).await {
+      Ok(res) => notes.extend(res.notes),
+      Err(e) => notes.push(format!("suntik ulang dilewati: {e}")),
+    }
+    match crate::router_inject::patch_cookie() {
+      Ok(mut n) => notes.append(&mut n),
+      Err(e) => notes.push(format!("patch cookie: {e}")),
+    }
+    let stamp = crate::router_inject::inject_stamp();
+    {
+      let mut locked = self.inner.lock().await;
+      locked.store.settings.account_gateway.last_patch_9router_at = Some(stamp);
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+    }
+    self.emit_current_snapshot(app).await;
+    Ok(crate::router_inject::RouterActionResult {
+      ok: true,
+      action: "patch".to_string(),
+      notes,
+      status: self.get_router_inject_status().await,
+    })
+  }
+
+  #[cfg(desktop)]
+  pub async fn set_auto_inject_9router(
+    &self,
+    enabled: bool,
+  ) -> Result<crate::router_inject::RouterInjectStatus, String> {
+    {
+      let mut locked = self.inner.lock().await;
+      locked.store.settings.account_gateway.auto_inject_9router = enabled;
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+    }
+    Ok(self.get_router_inject_status().await)
   }
 
   #[cfg(desktop)]

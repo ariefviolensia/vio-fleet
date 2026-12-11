@@ -531,6 +531,14 @@ pub struct AccountGatewayConfig {
   pub port: u16,
   #[serde(default)]
   pub token: String,
+  // Fork Arif tahap 2: suntik otomatis provider diehao ke 9Router
+  // lokal saat aplikasi jalan (hanya bila 9Router terdeteksi).
+  #[serde(default = "default_true")]
+  pub auto_inject_9router: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub last_inject_9router_at: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub last_patch_9router_at: Option<String>,
 }
 
 impl Default for AccountGatewayConfig {
@@ -539,6 +547,9 @@ impl Default for AccountGatewayConfig {
       enabled: true,
       port: default_account_gateway_port(),
       token: String::new(),
+      auto_inject_9router: true,
+      last_inject_9router_at: None,
+      last_patch_9router_at: None,
     }
   }
 }

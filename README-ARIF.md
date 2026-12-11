@@ -117,3 +117,21 @@ lalu panggil tool `ask_account` dengan
   (`cargo test account_gateway`).
 - Compile Rust penuh dan uji akun nyata dilakukan di laptop
   Windows karena VM tidak punya toolchain GUI/WebView2 Windows.
+
+## Tahap 2: tombol Suntik ke 9Router + Patch 9Router
+
+Form provider 9Router menolak Base URL localhost ("URL not allowed"),
+jadi aplikasi menyuntik langsung ke database 9Router
+(`%APPDATA%\9router\db\data.sqlite`): backup dulu, upsert node
+openai-compatible prefix `diehao` + koneksi apikey token gateway,
+combo `muse-auto` fallback `diehao/muse-1 -> diehao/muse-2 -> ...`.
+Idempotent, model muncul tanpa restart 9Router.
+
+Cara pakai: buka modal Brain tab MCP, bagian "9Router — Suntik &
+Patch". Tombol **Suntik ke 9Router** mendaftarkan/memutakhirkan
+provider. Tombol **Patch 9Router** untuk sesudah 9Router update:
+suntik ulang provider/combo + patch cookie `__Host-*` Muse Web
+(port dari patch-muse-host-cookie.ps1), backup dulu, restart 9Router
+agar patch cookie aktif. Saklar suntik otomatis default nyala:
+saat aplikasi jalan dan 9Router lokal terdeteksi, provider/combo
+yang belum mutakhir disuntik diam-diam.
