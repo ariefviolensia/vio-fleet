@@ -195,6 +195,14 @@ pub struct GatewayModel {
   pub quota_percent: Option<u8>,
   /// true bila provider punya jalur direct chat native.
   pub direct: bool,
+  /// Nama model berbasis alias akun, mis. muse-ariefwork28.
+  /// Menghindari kebingungan urutan muse-1/muse-2.
+  pub alias_model: Option<String>,
+  /// Balasan direct terakhir yang selesai (ms), bila ada.
+  pub last_direct_ok_ms: Option<u64>,
+  /// Alias sama dipakai akun lain pada provider yang sama
+  /// (mis. entri lama logged_out + entri aktif).
+  pub duplicate_alias: bool,
 }
 
 impl GatewayModel {
@@ -213,6 +221,9 @@ impl GatewayModel {
         "directChat": self.direct,
         "ready": self.ready(),
         "actionNeeded": self.action_needed(),
+        "aliasModel": self.alias_model,
+        "duplicateAlias": self.duplicate_alias,
+        "lastDirectOkMs": self.last_direct_ok_ms,
       }
     })
   }
@@ -220,12 +231,21 @@ impl GatewayModel {
 
 impl GatewayModel {
   pub fn ready(&self) -> bool {
-    self.direct && self.auth_state == "authenticated"
+    // Balasan direct yang pernah selesai juga bukti siap, walau
+    // auth_state lama belum terbarui (cache status).
+    self.direct && (self.auth_state == "authenticated" || self.last_direct_ok_ms.is_some())
   }
   pub fn action_needed(&self) -> Option<String> {
     if !self.direct {
       Some("Custom-site WebView account: sign-in/quota/proxy are managed in Diehao-Arif; automated chat is not available yet.".to_string())
-    } else if self.auth_state != "authenticated" {
+    } else if self.auth_state == "logged_out" && self.last_direct_ok_ms.is_none() {
+      Some(format!(
+        "Account {} ({}) is logged out. Sign in again in Diehao-Arif, or delete this stale{} entry; routing skips it.",
+        self.model,
+        self.alias,
+        if self.duplicate_alias { " duplicate" } else { "" }
+      ))
+    } else if self.auth_state != "authenticated" && self.last_direct_ok_ms.is_none() {
       Some(format!(
         "Open account {} in Diehao-Arif and complete sign-in/onboarding/approval there, then retry.",
         self.model
@@ -298,17 +318,55 @@ pub fn provider_has_direct_chat(provider_id: &ProviderId) -> bool {
 
 /// Daftar model dari akun, urutan akun dipertahankan per slug:
 /// akun Muse pertama = muse-1, kedua = muse-2, dst.
+fn auth_rank(state: &AuthState) -> u8 {
+  match state {
+    AuthState::Authenticated => 0,
+    AuthState::Unknown => 1,
+    AuthState::LoggedOut => 2,
+  }
+}
+
+/// Daftar model dari akun. Dalam satu slug, akun authenticated
+/// didahulukan, logged_out paling belakang: muse-1 tidak boleh
+/// menunjuk entri lama yang mati bila ada akun aktif sesudahnya.
 pub fn build_gateway_models(
   accounts: &[AccountRecord],
   custom_providers: &[CustomProviderRecord],
 ) -> Vec<GatewayModel> {
+  // Urutan slug = kemunculan pertama; dalam slug urut auth_rank stabil.
+  let mut slug_order: Vec<String> = Vec::new();
+  for acc in accounts {
+    let slug = model_slug_for_account(acc, custom_providers);
+    if !slug_order.contains(&slug) {
+      slug_order.push(slug);
+    }
+  }
+  let mut ordered: Vec<&AccountRecord> = Vec::new();
+  for slug in &slug_order {
+    let mut group: Vec<&AccountRecord> = accounts
+      .iter()
+      .filter(|a| &model_slug_for_account(a, custom_providers) == slug)
+      .collect();
+    group.sort_by_key(|a| auth_rank(&a.auth_state));
+    ordered.extend(group);
+  }
+  let mut alias_counts: HashMap<String, usize> = HashMap::new();
+  for acc in accounts {
+    let key = format!(
+      "{}/{}",
+      model_slug_for_account(acc, custom_providers),
+      acc.alias.trim().to_ascii_lowercase()
+    );
+    *alias_counts.entry(key).or_insert(0) += 1;
+  }
   let mut counters: HashMap<String, usize> = HashMap::new();
-  accounts
+  ordered
     .iter()
     .map(|acc| {
       let slug = model_slug_for_account(acc, custom_providers);
       let n = counters.entry(slug.clone()).or_insert(0);
       *n += 1;
+      let dup_key = format!("{slug}/{}", acc.alias.trim().to_ascii_lowercase());
       GatewayModel {
         model: format!("{slug}-{n}"),
         provider_id: acc.provider_id.as_str().to_string(),
@@ -323,6 +381,16 @@ pub fn build_gateway_models(
         quota_text: acc.quota_text.clone(),
         quota_percent: acc.quota_percent,
         direct: provider_has_direct_chat(&acc.provider_id),
+        alias_model: {
+          let a = slugify(&acc.alias);
+          if a.is_empty() || a.chars().all(|c| c.is_ascii_digit()) {
+            None
+          } else {
+            Some(format!("{slug}-{a}"))
+          }
+        },
+        last_direct_ok_ms: None,
+        duplicate_alias: alias_counts.get(&dup_key).copied().unwrap_or(0) > 1,
       }
     })
     .collect()
@@ -330,7 +398,37 @@ pub fn build_gateway_models(
 
 pub async fn list_gateway_models(mgr: &SessionManager) -> Vec<GatewayModel> {
   let snap = mgr.get_snapshot().await;
-  build_gateway_models(&snap.accounts, &snap.custom_providers)
+  let mut models = build_gateway_models(&snap.accounts, &snap.custom_providers);
+  for m in models.iter_mut() {
+    m.last_direct_ok_ms = snap
+      .cue_direct_chats
+      .iter()
+      .find(|c| chat_record_matches(&c.provider_id, &c.account_uuid, m))
+      .and_then(|c| {
+        c.messages
+          .iter()
+          .rev()
+          .find(|msg| {
+            msg.role == "assistant"
+              && msg.status == GroupReplyStatus::Done
+              && !msg.content.trim().is_empty()
+          })
+          .map(|msg| msg.created_at_ms)
+      });
+  }
+  // Entri alias (muse-<alias>) menunjuk akun yang sama.
+  let mut extra: Vec<GatewayModel> = Vec::new();
+  for m in &models {
+    if let Some(alias_model) = &m.alias_model {
+      if !models.iter().any(|x| &x.model == alias_model) && !extra.iter().any(|x| &x.model == alias_model) {
+        let mut e = m.clone();
+        e.model = alias_model.clone();
+        extra.push(e);
+      }
+    }
+  }
+  models.extend(extra);
+  models
 }
 
 fn account_locks() -> &'static StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
@@ -882,7 +980,7 @@ pub async fn ask_account_ex(
       )),
     ));
   }
-  if target.auth_state != "authenticated" {
+  if target.auth_state != "authenticated" && target.last_direct_ok_ms.is_none() {
     return Err(fail(
       &opts,
       GatewayError::upstream("请先完成该账号的登录授权", &target.model),
@@ -1653,11 +1751,37 @@ mod tests {
     let ids: Vec<&str> = models.iter().map(|m| m.model.as_str()).collect();
     assert_eq!(
       ids,
-      vec!["muse-1", "gemini-1", "muse-2", "m365-1", "claude-1", "gemini-2"]
+      vec!["muse-1", "muse-2", "gemini-1", "gemini-2", "m365-1", "claude-1"]
     );
     assert!(models[0].direct);
-    assert!(!models[1].direct);
+    assert_eq!(models[0].alias_model.as_deref(), Some("muse-utama"));
+    assert!(models[2].alias_model.is_some());
+    assert!(!models[2].direct);
     assert!(!models[3].direct);
+  }
+
+  #[test]
+  fn duplicate_alias_logged_out_never_takes_muse_1() {
+    // Regresi live: muse-1 entri lama logged_out, muse-2 aktif,
+    // alias sama. Routing harus memilih yang authenticated.
+    let mut stale = account("muse", "ariefwork28");
+    stale.auth_state = AuthState::LoggedOut;
+    let active = account("muse", "ariefwork28");
+    let active_uuid = active.uuid.clone();
+    let models = build_gateway_models(&[stale, active], &[]);
+    assert_eq!(models[0].model, "muse-1");
+    assert_eq!(models[0].uuid, active_uuid);
+    assert_eq!(models[0].auth_state, "authenticated");
+    assert!(models[0].ready());
+    assert_eq!(models[1].model, "muse-2");
+    assert_eq!(models[1].auth_state, "logged_out");
+    assert!(!models[1].ready());
+    assert!(models[0].duplicate_alias && models[1].duplicate_alias);
+    let action = models[1].action_needed().unwrap();
+    assert!(action.contains("logged out") && action.contains("duplicate"));
+    let j = models[1].to_openai_json();
+    assert_eq!(j["diehao"]["duplicateAlias"], true);
+    assert_eq!(j["diehao"]["ready"], false);
   }
 
   #[test]

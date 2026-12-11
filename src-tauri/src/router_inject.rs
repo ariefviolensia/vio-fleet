@@ -125,7 +125,7 @@ pub fn router_version() -> Option<String> {
 pub fn combo_models_for(models: &[String]) -> Vec<String> {
   models
     .iter()
-    .filter(|m| m.starts_with("muse-"))
+    .filter(|m| m.strip_prefix("muse-").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
     .map(|m| format!("{ROUTER_PREFIX}/{m}"))
     .collect()
 }

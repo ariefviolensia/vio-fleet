@@ -13915,6 +13915,22 @@ impl SessionManager {
       } else {
         None
       };
+      // Fork Arif: balasan direct yang selesai membuktikan akun
+      // terautentikasi; perbarui auth_state agar gateway akun
+      // langsung mengakuinya tanpa restart/re-login.
+      if status == GroupReplyStatus::Done && has_content {
+        if let Some(acc) = locked
+          .store
+          .accounts
+          .iter_mut()
+          .find(|a| &a.provider_id == provider_id && a.uuid == account_uuid)
+        {
+          if acc.auth_state != AuthState::Authenticated {
+            acc.auth_state = AuthState::Authenticated;
+            acc.auth_updated_at_ms = now_ms();
+          }
+        }
+      }
       if persist {
         let _ = save_store_atomic(&locked.store_path, &locked.store);
       }
@@ -14063,7 +14079,21 @@ impl SessionManager {
           .ok_or_else(|| format!("未找到对应的 {} 账号", spec.info.short_name))?
           .clone();
         if acc.auth_state != AuthState::Authenticated {
-          return Err(format!("请先完成该 {} 账号的登录授权", spec.info.short_name));
+          // Fork Arif: balasan direct yang pernah selesai membuktikan
+          // akun terautentikasi walau auth_state lama belum terbarui;
+          // jangan blokir gateway sesudah Direct hijau di aplikasi.
+          let direct_ok = locked.store.cue_direct_chats.iter().any(|c| {
+            c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == &provider_id
+              && c.account_uuid == uuid
+              && c.messages.iter().any(|m| {
+                m.role == "assistant"
+                  && m.status == GroupReplyStatus::Done
+                  && !m.content.trim().is_empty()
+              })
+          });
+          if !direct_ok {
+            return Err(format!("请先完成该 {} 账号的登录授权", spec.info.short_name));
+          }
         }
         let proxy_url = Self::resolve_account_effective_proxy(&locked.store, &acc)?;
         let timezone = acc.timezone.clone().or_else(|| {
@@ -27662,6 +27692,8 @@ impl SessionManager {
       &snap.custom_providers,
     )
     .into_iter()
+    // Routing 9Router melewati akun logged_out/tidak siap.
+    .filter(|m| m.ready())
     .map(|m| m.model)
     .collect();
     (models, snap.settings.account_gateway.clone())
