@@ -254,6 +254,36 @@ export interface LocalMcpStatus {
 }
 
 // Fork Arif tahap 2: suntik/patch 9Router.
+export interface RouterAccountHealth {
+  model: string;
+  alias: string;
+  authState: string;
+  quotaPercent?: number | null;
+  quotaText?: string | null;
+  lastDirectOkMs?: number | null;
+  lastError?: string | null;
+  ready: boolean;
+  score: number;
+  reason: string;
+}
+
+export interface RouterComboPlan {
+  name: string;
+  models: string[];
+  currentModels: string[];
+  reason: string;
+}
+
+export interface MagpieCatalogStatus {
+  detected: boolean;
+  version?: string | null;
+  catalogCount: number;
+  museAutoInCatalog: boolean;
+  diehaoInCatalog: string[];
+  notes: string[];
+  exportJson: string;
+}
+
 export interface RouterInjectStatus {
   detected: boolean;
   dbPath: string;
@@ -265,6 +295,11 @@ export interface RouterInjectStatus {
   patchStatus: string;
   routerVersion?: string | null;
   notes: string[];
+  accountHealth: RouterAccountHealth[];
+  combos: RouterComboPlan[];
+  gpaModels: string[];
+  fallbackModels: string[];
+  magpie: MagpieCatalogStatus;
 }
 
 export interface RouterActionResult {

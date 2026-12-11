@@ -7307,14 +7307,13 @@ impl SessionManager {
             if !status.detected {
               return;
             }
-            let expected = crate::router_inject::combo_models_for(
-              &status
-                .models
-                .iter()
-                .map(|m| m.trim_start_matches("diehao/").to_string())
-                .collect::<Vec<_>>(),
-            );
-            if status.provider_registered && status.combo_models == expected {
+            let planned = status
+              .combos
+              .iter()
+              .find(|c| c.name == crate::router_inject::COMBO_NAME)
+              .map(|c| c.models.clone())
+              .unwrap_or_default();
+            if status.provider_registered && status.combo_models == planned {
               return;
             }
             match mgr_auto.inject_9router(&app_auto).await {
@@ -27683,28 +27682,51 @@ impl SessionManager {
 
   // Fork Arif tahap 2: suntik/patch 9Router.
   #[cfg(desktop)]
-  async fn router_models_and_cfg(
+  async fn router_health_and_cfg(
     &self,
-  ) -> (Vec<String>, crate::storage::AccountGatewayConfig) {
+  ) -> (Vec<crate::router_inject::AccountHealth>, crate::storage::AccountGatewayConfig) {
     let snap = self.get_snapshot().await;
-    let models = crate::account_gateway::build_gateway_models(
-      &snap.accounts,
-      &snap.custom_providers,
-    )
-    .into_iter()
-    // Routing 9Router melewati akun logged_out/tidak siap.
-    .filter(|m| m.ready())
-    .map(|m| m.model)
-    .collect();
-    (models, snap.settings.account_gateway.clone())
+    let now = crate::router_inject::now_ms();
+    // list_gateway_models mengisi last_direct_ok + last_error;
+    // hanya model numerik (muse-1, gemini-1, m365-1, claude-1),
+    // model alias tidak masuk combo.
+    let health = crate::account_gateway::list_gateway_models(self)
+      .await
+      .into_iter()
+      .filter(|m| {
+        m.model.rsplit_once('-').is_some_and(|(slug, n)| {
+          matches!(slug, "muse" | "gemini" | "m365" | "claude")
+            && !n.is_empty()
+            && n.chars().all(|c| c.is_ascii_digit())
+        })
+      })
+      .map(|m| {
+        let mut h = crate::router_inject::AccountHealth {
+          model: m.model.clone(),
+          alias: m.alias.clone(),
+          auth_state: m.auth_state.clone(),
+          quota_percent: m.quota_percent,
+          quota_text: m.quota_text.clone(),
+          last_direct_ok_ms: m.last_direct_ok_ms,
+          last_error: m.last_error.clone(),
+          ready: m.ready(),
+          score: 0,
+          reason: String::new(),
+        };
+        h.score = crate::router_inject::health_score(&h, now);
+        h.reason = crate::router_inject::health_reason(&h);
+        h
+      })
+      .collect();
+    (health, snap.settings.account_gateway.clone())
   }
 
   #[cfg(desktop)]
   pub async fn get_router_inject_status(
     &self,
   ) -> crate::router_inject::RouterInjectStatus {
-    let (models, cfg) = self.router_models_and_cfg().await;
-    crate::router_inject::status(&models, cfg.auto_inject_9router, cfg.last_inject_9router_at)
+    let (health, cfg) = self.router_health_and_cfg().await;
+    crate::router_inject::status(&health, cfg.auto_inject_9router, cfg.last_inject_9router_at)
   }
 
   #[cfg(desktop)]
@@ -27712,8 +27734,8 @@ impl SessionManager {
     self: &Arc<Self>,
     app: &AppHandle,
   ) -> Result<crate::router_inject::RouterActionResult, String> {
-    let (models, cfg) = self.router_models_and_cfg().await;
-    let notes = crate::router_inject::inject(&models, cfg.port, &cfg.token)?;
+    let (health, cfg) = self.router_health_and_cfg().await;
+    let notes = crate::router_inject::inject(&health, cfg.port, &cfg.token)?;
     let stamp = crate::router_inject::inject_stamp();
     {
       let mut locked = self.inner.lock().await;
@@ -27774,6 +27796,24 @@ impl SessionManager {
       self.mark_store_dirty();
     }
     Ok(self.get_router_inject_status().await)
+  }
+
+  #[cfg(desktop)]
+  pub async fn expose_magpie_catalog(
+    &self,
+  ) -> Result<crate::router_inject::RouterActionResult, String> {
+    // Tahap 7: daftarkan combo + model diehao siap ke katalog
+    // Magpie lewat CLI resminya (backup config dulu di dalam).
+    let status = self.get_router_inject_status().await;
+    let mut models: Vec<String> = status.combos.iter().map(|c| c.name.clone()).collect();
+    models.extend(status.models.iter().cloned());
+    let notes = crate::router_inject::expose_magpie(&models)?;
+    Ok(crate::router_inject::RouterActionResult {
+      ok: true,
+      action: "magpie-expose".to_string(),
+      notes,
+      status: self.get_router_inject_status().await,
+    })
   }
 
   // Fork Arif: Connect proxy dari menu Proxy API. Proxy terpilih

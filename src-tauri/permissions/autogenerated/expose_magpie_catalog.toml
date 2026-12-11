@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-expose-magpie-catalog"
+description = "Enables the expose_magpie_catalog command without any pre-configured scope."
+commands.allow = ["expose_magpie_catalog"]
+
+[[permission]]
+identifier = "deny-expose-magpie-catalog"
+description = "Denies the expose_magpie_catalog command without any pre-configured scope."
+commands.deny = ["expose_magpie_catalog"]

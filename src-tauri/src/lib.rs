@@ -1789,6 +1789,26 @@ async fn set_auto_inject_9router(
   }
 }
 
+// Fork Arif tahap 7: daftarkan combo/model diehao ke katalog Magpie.
+#[tauri::command]
+async fn expose_magpie_catalog(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("Only the account manager page can update the Magpie catalog".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    mgr.expose_magpie_catalog().await.and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = mgr;
+    Err("Magpie catalog is desktop only".to_string())
+  }
+}
+
 // Fork Arif: menu Proxy API (ProxyScrape).
 #[tauri::command]
 async fn fetch_proxy_api_list(
@@ -3387,6 +3407,7 @@ pub fn run() {
       inject_9router,
       patch_9router,
       set_auto_inject_9router,
+      expose_magpie_catalog,
       fetch_proxy_api_list,
       test_proxy_api_entries,
       connect_proxy_api_entry,

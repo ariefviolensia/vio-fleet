@@ -203,6 +203,9 @@ pub struct GatewayModel {
   pub alias_model: Option<String>,
   /// Balasan direct terakhir yang selesai (ms), bila ada.
   pub last_direct_ok_ms: Option<u64>,
+  /// Error direct terakhir sesudah balasan sukses terakhir (tahap 7:
+  /// skor kesehatan combo). None bila tidak ada / sudah pulih.
+  pub last_error: Option<String>,
   /// Alias sama dipakai akun lain pada provider yang sama
   /// (mis. entri lama logged_out + entri aktif).
   pub duplicate_alias: bool,
@@ -406,6 +409,7 @@ pub fn build_gateway_models(
           }
         },
         last_direct_ok_ms: None,
+        last_error: None,
         duplicate_alias: alias_counts.get(&dup_key).copied().unwrap_or(0) > 1,
       }
     })
@@ -430,6 +434,21 @@ pub async fn list_gateway_models(mgr: &SessionManager) -> Vec<GatewayModel> {
               && !msg.content.trim().is_empty()
           })
           .map(|msg| msg.created_at_ms)
+      });
+    m.last_error = snap
+      .cue_direct_chats
+      .iter()
+      .find(|c| chat_record_matches(&c.provider_id, &c.account_uuid, m))
+      .and_then(|c| {
+        c.messages
+          .iter()
+          .rev()
+          .find(|msg| {
+            msg.role == "assistant"
+              && matches!(msg.status, GroupReplyStatus::Error | GroupReplyStatus::NeedsAuth)
+              && m.last_direct_ok_ms.is_none_or(|ok| msg.created_at_ms > ok)
+          })
+          .and_then(|msg| msg.error.clone())
       });
   }
   // Entri alias (muse-<alias>) menunjuk akun yang sama.

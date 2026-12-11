@@ -233,3 +233,48 @@ provider/combo is quietly re-injected.
   manually in Flow (visuals only, voice-over recorded separately), QC is a
   manual status (no vision QC), and upload is manual. Nothing publishes
   automatically and no Flow credits are spent by this app.
+
+## Stage 7 (arif7): quota-aware layered combos + Magpie catalog
+
+- `muse-auto` is now layered: ready Muse accounts first (health score =
+  auth 40 + remaining quota 40 + recent direct-reply success 20 − recent
+  error 25; logged-out accounts are skipped), then `gpa/muse-web` when the
+  GPA provider is registered in 9Router, then the existing DeepSeek API
+  fallback (`ds/deepseek-v4-flash`, `ds/deepseek-v4.1-flash`) when detected.
+  No new credentials are created; undetected models are never invented.
+- Derived combos are injected only when their supporting models are
+  detected: `riset` (Muse → GPA gemini-web → DeepSeek), `dokumen-bpk`
+  (M365 / GPA copilot-m365 first → Muse → DeepSeek), `gemini-video`
+  (Gemini / GPA gemini-web → Muse; Flow render quota stays in Video
+  Factory), `murah` (cheap/free models already in 9Router, Muse quota not
+  spent). Inject stays idempotent with a 9Router DB backup first, and
+  Patch 9Router re-injects the same chains after a 9Router update.
+- The 9Router panel (English) shows every chain with the ordering reason,
+  per-account health, detected GPA/fallback models, and what is currently
+  in 9Router when it differs from the plan.
+- Magpie: the panel probes the local catalog at `127.0.0.1:3425`.
+  "Expose in Magpie catalog" registers the combos and ready `diehao/*`
+  models through Magpie's official CLI
+  (`magpie provider models 9router +<model>`) after backing up
+  `~/.config/magpie` config; they then appear as `9router/<combo>` in
+  Magpie's model list. "Copy agent mapping" copies a suggested
+  agent → model JSON (project-lead → `9router/muse-auto`, researcher →
+  `9router/riset`, document-specialist → `9router/dokumen-bpk`,
+  video-director → `9router/gemini-video`, programmer →
+  `9router/Ngoding-NIM`, qa → `9router/murah`). Nothing changes live
+  agents automatically, and the Diehao built-in brain must stay on
+  `9router/Ngoding-NIM` — pointing it at `muse-auto` would call its own
+  accounts in a loop.
+- Honest limits: quota percent is only as fresh as the account sync;
+  Magpie's fetched 9Router list can be stale (exposed models are served
+  as given); fallback health of GPA/DeepSeek is detected, not probed with
+  a live chat, so a dead daemon still fails over at request time.
+
+## Stages 4–7 summary
+
+Stage 4 (arif4): English UI, SSE streaming, attachments, task events,
+approval forwarding, sessions, structured English errors. Stage 5
+(arif5): Gemini/M365/Claude WebView chat through the account gateway.
+Stage 6 (arif6): Video Factory queue + Flow quota scheduler + MCP video
+tools. Stage 7 (arif7): quota-aware layered 9Router combos + Magpie
+catalog registration + agent mapping export.

@@ -7456,7 +7456,14 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         </div>
         <div class="modal-hint">
           Account models: ${escapeHtml((bModal.routerStatus?.models ?? []).join(", ") || "-")}<br/>
-          Combo muse-auto: ${escapeHtml((bModal.routerStatus?.comboModels ?? []).join(", ") || "-")}<br/>
+          ${(bModal.routerStatus?.accountHealth ?? []).map((h) => `${escapeHtml(h.model)} (${escapeHtml(h.alias)}): ${escapeHtml(h.reason)}`).join("<br/>")}
+          ${(bModal.routerStatus?.accountHealth ?? []).length ? "<br/>" : ""}
+          ${(bModal.routerStatus?.combos ?? []).map((c) => `Combo <b>${escapeHtml(c.name)}</b>: ${escapeHtml(c.models.join(" → ") || "-")}<br/><span>${escapeHtml(c.reason)}</span>${c.currentModels.length && c.currentModels.join(",") !== c.models.join(",") ? `<br/>In 9Router now: ${escapeHtml(c.currentModels.join(" → "))} (inject to update)` : ""}`).join("<br/>")}
+          ${(bModal.routerStatus?.combos ?? []).length ? "<br/>" : `Combo muse-auto: ${escapeHtml((bModal.routerStatus?.comboModels ?? []).join(", ") || "-")}<br/>`}
+          Detected GPA models: ${escapeHtml((bModal.routerStatus?.gpaModels ?? []).join(", ") || "none")} · DeepSeek fallback: ${escapeHtml((bModal.routerStatus?.fallbackModels ?? []).join(", ") || "none")}<br/>
+          Magpie catalog: ${bModal.routerStatus?.magpie?.detected ? `${bModal.routerStatus.magpie.catalogCount} models${bModal.routerStatus.magpie.version ? ` · v${escapeHtml(bModal.routerStatus.magpie.version)}` : ""} · 9router/muse-auto ${bModal.routerStatus.magpie.museAutoInCatalog ? "listed" : "not listed yet"}` : "not detected at 127.0.0.1:3425"}<br/>
+          ${(bModal.routerStatus?.magpie?.notes ?? []).map((n) => escapeHtml(n)).join("<br/>")}
+          ${(bModal.routerStatus?.magpie?.notes ?? []).length ? "<br/>" : ""}
           Muse cookie patch: ${escapeHtml(bModal.routerStatus?.patchStatus ?? "-")}${bModal.routerStatus?.routerVersion ? ` · 9Router v${escapeHtml(bModal.routerStatus.routerVersion)}` : ""}${bModal.routerStatus?.lastInjectAt ? `<br/>Last inject: ${escapeHtml(bModal.routerStatus.lastInjectAt)}` : ""}
         </div>
         <label class="modal-check-row">
@@ -7467,6 +7474,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <button id="router-inject-btn" class="mini-btn primary" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>${bModal.routerBusy ? "Processing..." : "Inject into 9Router"}</button>
           <button id="router-patch-btn" class="mini-btn" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>Patch 9Router</button>
           <button id="router-refresh-btn" class="mini-btn" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>Refresh status</button>
+          <button id="magpie-expose-btn" class="mini-btn" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>Expose in Magpie catalog</button>
+          <button id="magpie-export-btn" class="mini-btn" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>Copy agent mapping</button>
         </div>
         ${(bModal.routerNotes ?? []).length ? `<div class="modal-hint">${(bModal.routerNotes ?? []).map((n) => escapeHtml(n)).join("<br/>")}</div>` : ""}
       </div>
@@ -19406,7 +19415,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     showInlineNotice(t("已复制 MCP 配置 JSON"));
   });
 
-  const runRouterAction = async (cmd: "inject_9router" | "patch_9router") => {
+  const runRouterAction = async (cmd: "inject_9router" | "patch_9router" | "expose_magpie_catalog") => {
     const cur = modal;
     if (cur.kind !== "brain" || cur.routerBusy) return;
     cur.routerBusy = true;
@@ -19417,7 +19426,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (modal === cur) {
         cur.routerStatus = res.status;
         cur.routerNotes = res.notes;
-        showInlineNotice(cmd === "inject_9router" ? "Provider diehao disuntik ke 9Router" : "Patch 9Router selesai");
+        showInlineNotice(cmd === "inject_9router" ? "diehao provider and combos injected into 9Router" : cmd === "expose_magpie_catalog" ? "Combos exposed in the Magpie catalog" : "9Router patch done");
       }
     } catch (err) {
       if (modal === cur) cur.error = String(err);
@@ -19431,6 +19440,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
   document.querySelector("#router-patch-btn")?.addEventListener("click", () => {
     void runRouterAction("patch_9router");
+  });
+  document.querySelector("#magpie-expose-btn")?.addEventListener("click", () => {
+    void runRouterAction("expose_magpie_catalog");
+  });
+  document.querySelector("#magpie-export-btn")?.addEventListener("click", () => {
+    const cur = modal;
+    if (cur.kind !== "brain") return;
+    const text = cur.routerStatus?.magpie?.exportJson ?? "";
+    if (text) {
+      void navigator.clipboard.writeText(text).then(() => {
+        showInlineNotice("Agent mapping copied (JSON). Nothing was changed automatically.");
+      });
+    }
   });
   document.querySelector("#router-refresh-btn")?.addEventListener("click", () => {
     const cur = modal;

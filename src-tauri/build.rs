@@ -155,6 +155,7 @@ const APP_COMMANDS: &[&str] = &[
   "inject_9router",
   "patch_9router",
   "set_auto_inject_9router",
+  "expose_magpie_catalog",
   "fetch_proxy_api_list",
   "test_proxy_api_entries",
   "connect_proxy_api_entry",

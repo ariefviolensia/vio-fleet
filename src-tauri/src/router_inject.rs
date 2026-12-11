@@ -31,6 +31,52 @@ pub struct RouterInjectStatus {
   pub patch_status: String,
   pub router_version: Option<String>,
   pub notes: Vec<String>,
+  /// Tahap 7: kesehatan akun + rencana combo berlapis + Magpie.
+  pub account_health: Vec<AccountHealth>,
+  pub combos: Vec<ComboPlan>,
+  pub gpa_models: Vec<String>,
+  pub fallback_models: Vec<String>,
+  pub magpie: MagpieStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountHealth {
+  pub model: String,
+  pub alias: String,
+  pub auth_state: String,
+  pub quota_percent: Option<u8>,
+  pub quota_text: Option<String>,
+  pub last_direct_ok_ms: Option<u64>,
+  pub last_error: Option<String>,
+  pub ready: bool,
+  pub score: i32,
+  pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComboPlan {
+  pub name: String,
+  /// Rantai yang akan disuntik (urutan = urutan fallback 9Router).
+  pub models: Vec<String>,
+  /// Rantai yang sekarang ada di DB 9Router (kosong = belum ada).
+  pub current_models: Vec<String>,
+  pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MagpieStatus {
+  pub detected: bool,
+  pub version: Option<String>,
+  pub catalog_count: usize,
+  pub muse_auto_in_catalog: bool,
+  pub diehao_in_catalog: Vec<String>,
+  pub notes: Vec<String>,
+  /// Pemetaan agent -> model siap salin (JSON), tidak mengubah
+  /// agent live Arif.
+  pub export_json: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,6 +176,423 @@ pub fn combo_models_for(models: &[String]) -> Vec<String> {
     .collect()
 }
 
+
+// --- Tahap 7: combo sadar kuota berlapis + Magpie ---
+
+pub fn now_ms() -> u64 {
+  SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .map(|d| d.as_millis() as u64)
+    .unwrap_or(0)
+}
+
+/// Skor kesehatan 0..100: auth (40) + sisa kuota (40) +
+/// kebaruan balasan direct sukses (20) - error terakhir (25).
+/// Akun tidak siap (logged_out dsb) skor 0 dan tidak masuk combo.
+pub fn health_score(h: &AccountHealth, now: u64) -> i32 {
+  if !h.ready {
+    return 0;
+  }
+  let auth = match h.auth_state.as_str() {
+    "authenticated" => 40,
+    "unknown" => 15,
+    _ => 0,
+  };
+  let quota = (h.quota_percent.unwrap_or(50) as i32) * 40 / 100;
+  let recency = match h.last_direct_ok_ms {
+    Some(t) if now.saturating_sub(t) <= 3_600_000 => 20,
+    Some(t) if now.saturating_sub(t) <= 86_400_000 => 12,
+    Some(_) => 6,
+    None => 0,
+  };
+  let penalty = if h.last_error.is_some() { 25 } else { 0 };
+  (auth + quota + recency - penalty).clamp(0, 100)
+}
+
+pub fn health_reason(h: &AccountHealth) -> String {
+  if !h.ready {
+    return format!("skipped: {} (not ready)", h.auth_state);
+  }
+  let quota = h
+    .quota_percent
+    .map(|q| format!("quota {q}% left"))
+    .unwrap_or_else(|| "quota unknown".to_string());
+  let mut parts = vec![h.auth_state.clone(), quota, format!("score {}", h.score)];
+  if h.last_direct_ok_ms.is_some() {
+    parts.push("direct reply OK before".to_string());
+  }
+  if h.last_error.is_some() {
+    parts.push("recent error (-25)".to_string());
+  }
+  parts.join(", ")
+}
+
+/// Akun siap untuk satu slug (muse/gemini/m365/claude), urut skor
+/// tertinggi; seri -> sisa kuota terbanyak -> nama model.
+pub fn ready_sorted<'a>(health: &'a [AccountHealth], slug: &str) -> Vec<&'a AccountHealth> {
+  let mut v: Vec<&AccountHealth> = health
+    .iter()
+    .filter(|h| {
+      h.ready
+        && h.model
+          .strip_prefix(&format!("{slug}-"))
+          .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    })
+    .collect();
+  v.sort_by(|a, b| {
+    b.score
+      .cmp(&a.score)
+      .then(b.quota_percent.unwrap_or(50).cmp(&a.quota_percent.unwrap_or(50)))
+      .then(a.model.cmp(&b.model))
+  });
+  v
+}
+
+fn diehao_models(health: &[AccountHealth], slug: &str) -> Vec<String> {
+  ready_sorted(health, slug)
+    .iter()
+    .map(|h| format!("{ROUTER_PREFIX}/{}", h.model))
+    .collect()
+}
+
+/// Model pendukung yang benar-benar terdeteksi di 9Router lokal.
+/// Tidak pernah mengarang kredensial/model baru.
+#[derive(Debug, Clone, Default)]
+pub struct DetectedCatalog {
+  pub gpa_models: Vec<String>,
+  pub fallback_models: Vec<String>,
+  pub cheap_models: Vec<String>,
+}
+
+const FALLBACK_CANDIDATES: &[&str] = &[
+  "ds/deepseek-v4-flash",
+  "ds/deepseek-v4.1-flash",
+  "ds/deepseek-chat",
+];
+const CHEAP_CANDIDATES: &[&str] = &[
+  "th/deepseek-v4.1-flash:free",
+  "th/deepseek-v4-flash:free",
+  "ds/deepseek-v4-flash",
+];
+
+/// Rencana combo berlapis. Combo turunan hanya dibuat bila model
+/// pendukungnya terdeteksi; rantai kosong tidak disuntik.
+pub fn build_combos(health: &[AccountHealth], cat: &DetectedCatalog) -> Vec<ComboPlan> {
+  let muse = diehao_models(health, "muse");
+  let m365 = diehao_models(health, "m365");
+  let gemini = diehao_models(health, "gemini");
+  let gpa = |id: &str| -> Vec<String> {
+    cat.gpa_models
+      .iter()
+      .filter(|m| m.as_str() == id)
+      .cloned()
+      .collect()
+  };
+  let mut out: Vec<ComboPlan> = Vec::new();
+  let mut push = |name: &str, mut models: Vec<String>, reason: String| {
+    models.dedup();
+    if !models.is_empty() {
+      out.push(ComboPlan {
+        name: name.to_string(),
+        models,
+        current_models: Vec::new(),
+        reason,
+      });
+    }
+  };
+  // muse-auto: akun Muse siap (kuota/skor) -> GPA muse-web ->
+  // fallback API DeepSeek yang sudah ada.
+  let mut chain = muse.clone();
+  chain.extend(gpa("gpa/muse-web"));
+  chain.extend(cat.fallback_models.iter().cloned());
+  push(
+    COMBO_NAME,
+    chain,
+    "Ready Muse accounts first (highest health score / most quota left), then GPA muse-web if registered, then existing DeepSeek API fallback.".to_string(),
+  );
+  // riset: Muse + Gemini web + fallback; butuh pendukung non-Muse.
+  if !gpa("gpa/gemini-web").is_empty() || !cat.fallback_models.is_empty() {
+    let mut chain = muse.clone();
+    chain.extend(gpa("gpa/gemini-web"));
+    chain.extend(cat.fallback_models.iter().cloned());
+    push(
+      "riset",
+      chain,
+      "Research: Muse accounts, then GPA gemini-web, then DeepSeek fallback.".to_string(),
+    );
+  }
+  // dokumen-bpk: M365 dulu.
+  if !m365.is_empty() || !gpa("gpa/copilot-m365").is_empty() {
+    let mut chain = m365.clone();
+    chain.extend(gpa("gpa/copilot-m365"));
+    chain.extend(muse.clone());
+    chain.extend(cat.fallback_models.iter().cloned());
+    push(
+      "dokumen-bpk",
+      chain,
+      "BPK documents: M365 accounts / GPA copilot-m365 first, then Muse, then DeepSeek fallback.".to_string(),
+    );
+  }
+  // gemini-video: naskah/storyboard video lewat Gemini.
+  if !gemini.is_empty() || !gpa("gpa/gemini-web").is_empty() {
+    let mut chain = gemini.clone();
+    chain.extend(gpa("gpa/gemini-web"));
+    chain.extend(muse.clone());
+    push(
+      "gemini-video",
+      chain,
+      "Video scripts/storyboards: Gemini accounts / GPA gemini-web first, then Muse. Flow render quota stays in Video Factory.".to_string(),
+    );
+  }
+  // murah: model murah/gratis terdeteksi, hemat kuota Muse.
+  if !cat.cheap_models.is_empty() {
+    push(
+      "murah",
+      cat.cheap_models.clone(),
+      "Cheap/free models already in 9Router; Muse quota is not spent here.".to_string(),
+    );
+  }
+  out
+}
+
+/// GET http://127.0.0.1 sederhana (probe katalog lokal saja).
+fn http_get_local(url: &str) -> Option<String> {
+  use std::io::{Read, Write};
+  let rest = url.strip_prefix("http://")?;
+  let (hostport, path) = match rest.find('/') {
+    Some(i) => (&rest[..i], &rest[i..]),
+    None => (rest, "/"),
+  };
+  if !(hostport.starts_with("127.0.0.1") || hostport.starts_with("localhost")) {
+    return None;
+  }
+  let mut stream = std::net::TcpStream::connect(hostport).ok()?;
+  stream
+    .set_read_timeout(Some(std::time::Duration::from_millis(1500)))
+    .ok()?;
+  let req = format!(
+    "GET {path} HTTP/1.1\r\nhost: {hostport}\r\naccept: application/json\r\nconnection: close\r\n\r\n"
+  );
+  stream.write_all(req.as_bytes()).ok()?;
+  let mut raw = String::new();
+  stream.read_to_string(&mut raw).ok()?;
+  let (head, body) = raw.split_once("\r\n\r\n")?;
+  if !head.contains(" 200") {
+    return None;
+  }
+  if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+    let mut out = String::new();
+    let mut rest = body;
+    loop {
+      let (size_line, after) = rest.split_once("\r\n")?;
+      let size = usize::from_str_radix(size_line.trim(), 16).ok()?;
+      if size == 0 {
+        break;
+      }
+      out.push_str(after.get(..size)?);
+      rest = after.get(size + 2..)?;
+    }
+    Some(out)
+  } else {
+    Some(body.to_string())
+  }
+}
+
+fn probe_model_ids(base_url: &str) -> Vec<String> {
+  let url = format!("{}/models", base_url.trim_end_matches('/'));
+  http_get_local(&url)
+    .and_then(|b| serde_json::from_str::<Value>(&b).ok())
+    .and_then(|v| {
+      v.get("data")?.as_array().map(|arr| {
+        arr.iter()
+          .filter_map(|m| m.get("id")?.as_str().map(|s| s.to_string()))
+          .collect()
+      })
+    })
+    .unwrap_or_default()
+}
+
+/// Deteksi katalog pendukung dari DB 9Router (read-only di sini).
+fn detect_catalog(con: &rusqlite::Connection) -> DetectedCatalog {
+  let mut cat = DetectedCatalog::default();
+  // Node GPA: probe /models shim-nya; gagal -> defaultModel koneksi.
+  let mut gpa_base: Option<String> = None;
+  if let Ok(mut stmt) =
+    con.prepare("SELECT data FROM providerNodes WHERE type='openai-compatible'")
+  {
+    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+      for row in rows.flatten() {
+        if let Ok(v) = serde_json::from_str::<Value>(&row) {
+          if v.get("prefix").and_then(|x| x.as_str()) == Some("gpa") {
+            gpa_base = v
+              .get("baseUrl")
+              .and_then(|x| x.as_str())
+              .map(|s| s.to_string());
+          }
+        }
+      }
+    }
+  }
+  if let Some(base) = &gpa_base {
+    cat.gpa_models = probe_model_ids(base)
+      .into_iter()
+      .map(|id| format!("gpa/{id}"))
+      .collect();
+    if cat.gpa_models.is_empty() {
+      if let Ok(mut stmt) = con.prepare(
+        "SELECT data FROM providerConnections WHERE isActive=1",
+      ) {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+          for row in rows.flatten() {
+            if let Ok(v) = serde_json::from_str::<Value>(&row) {
+              let prefix = v
+                .pointer("/providerSpecificData/prefix")
+                .and_then(|x| x.as_str());
+              if prefix == Some("gpa") {
+                if let Some(dm) = v.get("defaultModel").and_then(|x| x.as_str()) {
+                  cat.gpa_models.push(format!("gpa/{dm}"));
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  // Fallback/murah: hanya id yang sudah dirujuk combo Arif yang
+  // ada, atau koneksi DeepSeek aktif untuk ds/*.
+  let mut referenced: Vec<String> = Vec::new();
+  if let Ok(mut stmt) = con.prepare("SELECT models FROM combos") {
+    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+      for row in rows.flatten() {
+        if let Ok(models) = serde_json::from_str::<Vec<String>>(&row) {
+          referenced.extend(models);
+        }
+      }
+    }
+  }
+  let deepseek_active: bool = con
+    .query_row(
+      "SELECT COUNT(*) FROM providerConnections WHERE provider='deepseek' AND isActive=1",
+      [],
+      |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .unwrap_or(false);
+  cat.fallback_models = FALLBACK_CANDIDATES
+    .iter()
+    .filter(|id| referenced.iter().any(|m| m == *id) || deepseek_active)
+    .take(2)
+    .map(|s| s.to_string())
+    .collect();
+  cat.cheap_models = CHEAP_CANDIDATES
+    .iter()
+    .filter(|id| referenced.iter().any(|m| m == *id))
+    .map(|s| s.to_string())
+    .collect();
+  cat
+}
+
+/// Status katalog Magpie lokal (127.0.0.1:3425), read-only.
+pub fn magpie_status(planned: &[ComboPlan], health: &[AccountHealth]) -> MagpieStatus {
+  let mut notes = Vec::new();
+  let root = http_get_local("http://127.0.0.1:3425/")
+    .and_then(|b| serde_json::from_str::<Value>(&b).ok());
+  let ids = probe_model_ids("http://127.0.0.1:3425/v1");
+  let detected = root.is_some() || !ids.is_empty();
+  let version = root
+    .as_ref()
+    .and_then(|v| v.get("version")?.as_str().map(|s| s.to_string()));
+  let muse_auto = ids.iter().any(|i| *i == "9router/muse-auto");
+  let diehao_in: Vec<String> = ids
+    .iter()
+    .filter(|i| i.contains("diehao") || *i == "9router/muse-auto")
+    .cloned()
+    .collect();
+  if !detected {
+    notes.push("Magpie not detected at 127.0.0.1:3425.".to_string());
+  } else if muse_auto {
+    notes.push("9router/muse-auto is in the Magpie catalog.".to_string());
+  } else {
+    notes.push(
+      "Magpie catalog does not list 9router/muse-auto yet; use Expose in Magpie catalog (official CLI, config backed up first)."
+        .to_string(),
+    );
+  }
+  let combo_names: Vec<String> = planned.iter().map(|c| c.name.clone()).collect();
+  let muse_ready: Vec<String> = diehao_models(health, "muse");
+  let export = json!({
+    "note": "Suggested agent -> model mapping. Nothing is changed automatically; apply in Magpie/Hermes/OpenBot yourself. Diehao brain must NOT point at muse-auto (it would call its own accounts in a loop); keep it on 9router/Ngoding-NIM.",
+    "magpieCatalogModels": combo_names.iter().map(|n| format!("9router/{n}")).collect::<Vec<_>>(),
+    "diehaoModels": muse_ready,
+    "agents": {
+      "project-lead": "9router/muse-auto",
+      "researcher": "9router/riset",
+      "document-specialist": "9router/dokumen-bpk",
+      "video-director": "9router/gemini-video",
+      "programmer": "9router/Ngoding-NIM",
+      "qa": "9router/murah"
+    },
+    "openAiCompatibleDirect": {
+      "baseUrl": "http://127.0.0.1:20128/v1",
+      "model": "muse-auto"
+    }
+  });
+  MagpieStatus {
+    detected,
+    version,
+    catalog_count: ids.len(),
+    muse_auto_in_catalog: muse_auto,
+    diehao_in_catalog: diehao_in,
+    notes,
+    export_json: serde_json::to_string_pretty(&export).unwrap_or_default(),
+  }
+}
+
+/// Daftarkan combo + model diehao ke katalog Magpie lewat CLI
+/// resminya (`magpie provider models 9router +<model>`), sesudah
+/// backup config Magpie. Tidak menyentuh agent live.
+pub fn expose_magpie(models: &[String]) -> Result<Vec<String>, String> {
+  if models.is_empty() {
+    return Err("no models to expose yet; inject into 9Router first".to_string());
+  }
+  let home = std::env::var("USERPROFILE")
+    .or_else(|_| std::env::var("HOME"))
+    .map_err(|_| "home folder not found".to_string())?;
+  let cfg = PathBuf::from(home).join(".config").join("magpie");
+  let mut notes = Vec::new();
+  if cfg.exists() {
+    let bak = cfg.join(format!("backup-diehao-{}", stamp_compact()));
+    std::fs::create_dir_all(&bak)
+      .map_err(|e| format!("create Magpie backup folder failed: {e}"))?;
+    for f in ["providers.json", "served.json", "settings.json", "applied.json"] {
+      let src = cfg.join(f);
+      if src.exists() {
+        std::fs::copy(&src, bak.join(f))
+          .map_err(|e| format!("backup Magpie {f} failed: {e}"))?;
+      }
+    }
+    notes.push(format!("Magpie config backup: {}", bak.display()));
+  }
+  let mut cmd = std::process::Command::new("magpie");
+  cmd.args(["provider", "models", "9router"]);
+  for m in models {
+    cmd.arg(format!("+{m}"));
+  }
+  let out = cmd
+    .output()
+    .map_err(|e| format!("run magpie CLI failed (is Magpie installed?): {e}"))?;
+  let stdout = String::from_utf8_lossy(&out.stdout);
+  if !out.status.success() {
+    return Err(format!(
+      "magpie provider models failed: {}",
+      stdout.lines().last().unwrap_or("unknown error")
+    ));
+  }
+  notes.push(format!("exposed in Magpie catalog: {}", models.join(", ")));
+  Ok(notes)
+}
+
 pub fn node_data(gateway_port: u16) -> Value {
   json!({
     "prefix": ROUTER_PREFIX,
@@ -184,9 +647,9 @@ fn find_node_id(con: &rusqlite::Connection) -> Option<String> {
   None
 }
 
-fn read_combo(con: &rusqlite::Connection) -> Vec<String> {
+fn read_combo_named(con: &rusqlite::Connection, name: &str) -> Vec<String> {
   let raw: Option<String> = con
-    .query_row("SELECT models FROM combos WHERE name=?1", [COMBO_NAME], |r| {
+    .query_row("SELECT models FROM combos WHERE name=?1", [name], |r| {
       r.get(0)
     })
     .ok();
@@ -195,36 +658,72 @@ fn read_combo(con: &rusqlite::Connection) -> Vec<String> {
     .unwrap_or_default()
 }
 
-pub fn status(models: &[String], auto_inject: bool, last_inject_at: Option<String>) -> RouterInjectStatus {
+pub fn status(
+  health: &[AccountHealth],
+  auto_inject: bool,
+  last_inject_at: Option<String>,
+) -> RouterInjectStatus {
   let db = router_db_path();
   let detected = db.as_ref().is_some_and(|p| p.exists());
   let mut notes = Vec::new();
   let mut registered = false;
-  let mut combo = Vec::new();
+  let mut catalog = DetectedCatalog::default();
+  let mut current: Vec<(String, Vec<String>)> = Vec::new();
   if detected {
     if let Some(path) = &db {
       match open_db(path, true) {
         Ok(con) => {
           registered = find_node_id(&con).is_some();
-          combo = read_combo(&con);
+          catalog = detect_catalog(&con);
+          for name in [COMBO_NAME, "riset", "dokumen-bpk", "gemini-video", "murah"] {
+            current.push((name.to_string(), read_combo_named(&con, name)));
+          }
         }
         Err(e) => notes.push(e),
       }
     }
   } else {
-    notes.push("database 9Router tidak ditemukan di mesin ini".to_string());
+    notes.push("9Router database not found on this machine.".to_string());
   }
+  let mut combos = build_combos(health, &catalog);
+  for plan in combos.iter_mut() {
+    if let Some((_, cur)) = current.iter().find(|(n, _)| n == &plan.name) {
+      plan.current_models = cur.clone();
+    }
+  }
+  let combo_models = combos
+    .iter()
+    .find(|c| c.name == COMBO_NAME)
+    .map(|c| {
+      if c.current_models.is_empty() {
+        c.models.clone()
+      } else {
+        c.current_models.clone()
+      }
+    })
+    .unwrap_or_default();
+  let models: Vec<String> = health
+    .iter()
+    .filter(|h| h.ready)
+    .map(|h| format!("{ROUTER_PREFIX}/{}", h.model))
+    .collect();
+  let magpie = magpie_status(&combos, health);
   RouterInjectStatus {
     detected,
     db_path: db.map(|p| p.display().to_string()).unwrap_or_default(),
     provider_registered: registered,
-    models: models.iter().map(|m| format!("{ROUTER_PREFIX}/{m}")).collect(),
-    combo_models: combo,
+    models,
+    combo_models,
     auto_inject,
     last_inject_at,
     patch_status: patch_status(),
     router_version: router_version(),
     notes,
+    account_health: health.to_vec(),
+    combos,
+    gpa_models: catalog.gpa_models,
+    fallback_models: catalog.fallback_models,
+    magpie,
   }
 }
 
@@ -245,8 +744,19 @@ fn backup_db(db: &Path, tag: &str) -> Result<PathBuf, String> {
   Ok(dir)
 }
 
-/// Suntik/upsert provider diehao + combo muse-auto. Idempotent.
-pub fn inject(models: &[String], gateway_port: u16, token: &str) -> Result<Vec<String>, String> {
+/// Suntik/upsert provider diehao + combo berlapis tahap 7.
+/// Idempotent, backup DB dulu, transaksi rollback bila gagal.
+pub fn inject(
+  health: &[AccountHealth],
+  gateway_port: u16,
+  token: &str,
+) -> Result<Vec<String>, String> {
+  let models: Vec<String> = health
+    .iter()
+    .filter(|h| h.ready)
+    .map(|h| h.model.clone())
+    .collect();
+  let models = &models;
   let db = router_db_path().ok_or("path database 9Router tidak diketahui")?;
   if !db.exists() {
     return Err("database 9Router tidak ditemukan; jalankan 9Router sekali dulu".to_string());
@@ -322,11 +832,15 @@ pub fn inject(models: &[String], gateway_port: u16, token: &str) -> Result<Vec<S
         notes.push("koneksi provider diehao dibuat".to_string());
       }
     }
-    let combo = combo_models_for(models);
-    if !combo.is_empty() {
-      let combo_json = serde_json::to_string(&combo).map_err(|e| e.to_string())?;
+    let catalog = detect_catalog(&tx);
+    let plans = build_combos(health, &catalog);
+    if plans.is_empty() {
+      notes.push("no ready accounts or detected fallback yet; combos skipped".to_string());
+    }
+    for plan in &plans {
+      let combo_json = serde_json::to_string(&plan.models).map_err(|e| e.to_string())?;
       let existing_combo: Option<String> = tx
-        .query_row("SELECT id FROM combos WHERE name=?1", [COMBO_NAME], |r| r.get(0))
+        .query_row("SELECT id FROM combos WHERE name=?1", [&plan.name], |r| r.get(0))
         .ok();
       match existing_combo {
         Some(cid) => {
@@ -335,19 +849,17 @@ pub fn inject(models: &[String], gateway_port: u16, token: &str) -> Result<Vec<S
             rusqlite::params![combo_json, ts, cid],
           )
           .map_err(|e| e.to_string())?;
-          notes.push(format!("combo {COMBO_NAME} diperbarui: {}", combo.join(", ")));
+          notes.push(format!("combo {} updated: {}", plan.name, plan.models.join(" -> ")));
         }
         None => {
           tx.execute(
             "INSERT INTO combos(id,name,kind,models,createdAt,updatedAt) VALUES(?1,?2,NULL,?3,?4,?4)",
-            rusqlite::params![uuid::Uuid::new_v4().to_string(), COMBO_NAME, combo_json, ts],
+            rusqlite::params![uuid::Uuid::new_v4().to_string(), plan.name, combo_json, ts],
           )
           .map_err(|e| e.to_string())?;
-          notes.push(format!("combo {COMBO_NAME} dibuat: {}", combo.join(", ")));
+          notes.push(format!("combo {} created: {}", plan.name, plan.models.join(" -> ")));
         }
       }
-    } else {
-      notes.push("belum ada akun Muse, combo muse-auto dilewati".to_string());
     }
     Ok(notes)
   })();
@@ -586,6 +1098,81 @@ mod tests {
       "m365-1".to_string(),
     ];
     assert_eq!(combo_models_for(&models), vec!["diehao/muse-1", "diehao/muse-2"]);
+  }
+
+  fn health(model: &str, auth: &str, quota: Option<u8>, ok_ms: Option<u64>, err: bool, ready: bool) -> AccountHealth {
+    let mut h = AccountHealth {
+      model: model.to_string(),
+      alias: model.to_string(),
+      auth_state: auth.to_string(),
+      quota_percent: quota,
+      quota_text: None,
+      last_direct_ok_ms: ok_ms,
+      last_error: if err { Some("boom".to_string()) } else { None },
+      ready,
+      score: 0,
+      reason: String::new(),
+    };
+    h.score = health_score(&h, 10_000_000);
+    h.reason = health_reason(&h);
+    h
+  }
+
+  #[test]
+  fn combo_skips_logged_out_and_orders_by_quota() {
+    // Fixture live: muse-1 lama logged_out, muse-2 aktif; muse-3
+    // kuota lebih banyak dari muse-2 jadi didahulukan.
+    let hs = vec![
+      health("muse-1", "logged_out", Some(100), None, false, false),
+      health("muse-2", "authenticated", Some(30), Some(9_900_000), false, true),
+      health("muse-3", "authenticated", Some(90), Some(9_900_000), false, true),
+      health("muse-4", "authenticated", Some(90), Some(9_900_000), true, true),
+    ];
+    let cat = DetectedCatalog {
+      gpa_models: vec!["gpa/muse-web".to_string(), "gpa/copilot-m365".to_string(), "gpa/gemini-web".to_string()],
+      fallback_models: vec!["ds/deepseek-v4-flash".to_string()],
+      cheap_models: vec!["th/deepseek-v4.1-flash:free".to_string()],
+    };
+    let combos = build_combos(&hs, &cat);
+    let auto = combos.iter().find(|c| c.name == "muse-auto").unwrap();
+    assert_eq!(
+      auto.models,
+      vec![
+        "diehao/muse-3",
+        "diehao/muse-2",
+        "diehao/muse-4",
+        "gpa/muse-web",
+        "ds/deepseek-v4-flash"
+      ]
+    );
+    assert!(!auto.models.iter().any(|m| m == "diehao/muse-1"));
+    // dokumen-bpk: copilot-m365 dulu walau tidak ada akun m365.
+    let dok = combos.iter().find(|c| c.name == "dokumen-bpk").unwrap();
+    assert_eq!(dok.models[0], "gpa/copilot-m365");
+    // murah tidak membakar kuota Muse.
+    let murah = combos.iter().find(|c| c.name == "murah").unwrap();
+    assert_eq!(murah.models, vec!["th/deepseek-v4.1-flash:free"]);
+    assert!(combos.iter().any(|c| c.name == "riset"));
+    assert!(combos.iter().any(|c| c.name == "gemini-video"));
+  }
+
+  #[test]
+  fn combo_without_supporting_models_is_not_invented() {
+    let hs = vec![health("muse-1", "authenticated", Some(80), None, false, true)];
+    let combos = build_combos(&hs, &DetectedCatalog::default());
+    assert_eq!(combos.len(), 1);
+    assert_eq!(combos[0].name, "muse-auto");
+    assert_eq!(combos[0].models, vec!["diehao/muse-1"]);
+  }
+
+  #[test]
+  fn health_score_penalizes_error_and_logged_out() {
+    let ok = health("muse-1", "authenticated", Some(100), Some(9_999_000), false, true);
+    let err = health("muse-2", "authenticated", Some(100), Some(9_999_000), true, true);
+    let out = health("muse-3", "logged_out", Some(100), None, false, false);
+    assert_eq!(ok.score, 100);
+    assert_eq!(err.score, 75);
+    assert_eq!(out.score, 0);
   }
 
   #[test]
