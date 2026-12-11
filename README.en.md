@@ -1,6 +1,6 @@
 # Multi-Agent Account Manager (Diehao)
 
-[简体中文](README.md) | **English**
+**English**
 
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-0064e0?style=flat-square)](https://linux.do/)
 
@@ -13,7 +13,7 @@
 
 > Bug reports, feature requests, and multi-account workflows | QQ Group: **`1134249277`** | WeChat QR above | [Telegram Group](https://t.me/+MvesIGdQFGxiODk9)
 
-A cross-platform (macOS / Windows / Android / iOS) multi-account isolation, quick-switching, and multi-agent collaboration workbench built with Tauri 2. Installed app name: **叠号** (English UI supported).
+A cross-platform (macOS / Windows / Android / iOS) multi-account isolation, quick-switching, and multi-agent collaboration workbench built with Tauri 2. Installed app name: **Diehao** (English UI supported).
 
 ## Supported Services & Key Features
 
@@ -61,7 +61,7 @@ A cross-platform (macOS / Windows / Android / iOS) multi-account isolation, quic
   - Customize **Max keep-alive WebViews (`2–24`)**, **Idle background reclaim timeout**, **Background keep-alive / quota polling interval (`0–120` min)**, and **Keep only the active account alive per proxy**.
   - Per-account HTTP/SOCKS5 proxies, **Router Proxy Pools** (Clash/Base64 subscriptions, `vmess/vless/ss/trojan/hysteria2/tuic`, region filter, real endpoint latency test, **Bypass system TUN**, **Dynamic rotating mode** with `{account}` / `{session}` sticky IP + one-click **Rotate IP**, and `{rand}` per-connection rotation), and **Global Pre-Proxy Chaining (`Frontline → Exit IP`)** without turning on a system proxy.
 - **Bilingual UI, Font Scaling, Notifications & Shortcuts**:
-  - Instant **English / 简体中文** switching, **UI & Font Zoom (`70%–150%`)** synced seamlessly with WebViews, system notifications + 4 built-in alert sounds or custom audio (`≤ 2MB`), `⌘1~9` / `Ctrl+1~9` switching, system tray minimize, and `SHA-256` verified in-app updates.
+  - Instant **English / Simplified Chinese** switching, **UI & Font Zoom (`70%–150%`)** synced seamlessly with WebViews, system notifications + 4 built-in alert sounds or custom audio (`≤ 2MB`), `⌘1~9` / `Ctrl+1~9` switching, system tray minimize, and `SHA-256` verified in-app updates.
 
 ---
 
@@ -73,7 +73,7 @@ Open **Settings** from the bottom-left on desktop (5 tabs: **General / AI & Sync
 
 | Setting | Default / Options | Description |
 | --- | --- | --- |
-| **Language** | `简体中文` / `English` | Switches the full interface immediately. |
+| **Language** | `Simplified Chinese` / `English` | Switches the full interface immediately. |
 | **Font & UI Zoom** | `70%–150%` (`80/90/100/110/125%`) | Live-previews both UI and embedded WebViews (`Cmd/Ctrl + +/-/0`, or `Ctrl + Scroll` inside WebView); cancels cleanly. |
 | **Minimize to tray on close** (Desktop) | Enabled | Keeps tray icon and background protocol/IM channels running when closing the window. |
 | **Auto-approve permission requests** | Enabled | Automatically approves safe read/write tool calls while blocking destructive actions (delete/logout/payment/password change). |
@@ -189,7 +189,7 @@ Download installers from [GitHub Releases](https://github.com/ldjx7/multi-agent-
 
 > `account-manager-macos-universal.app.tar.gz` is for macOS in-app auto-updates only. For first-time install, use the `.dmg`.
 
-- **macOS**: Drag `叠号.app` into `/Applications` before launching. Since the app is not Apple-notarized, if macOS reports it is damaged or from an unidentified developer, run `xattr -rd com.apple.quarantine /Applications/叠号.app` (or allow it in **System Settings → Privacy & Security**).
+- **macOS**: Drag `Diehao.app` into `/Applications` before launching. Since the app is not Apple-notarized, if macOS reports it is damaged or from an unidentified developer, run `xattr -rd com.apple.quarantine /Applications/Diehao.app` (or allow it in **System Settings → Privacy & Security**).
 - **Windows**: Click **More info → Run anyway** if SmartScreen prompts. Requires Microsoft Edge WebView2 Runtime (built into Windows 11).
 - **Android**: Allow **Install unknown apps** when prompted; relies on Android System WebView `MULTI_PROFILE`.
 - **iOS**: Self-sign with Sideloadly / SideStore / AltStore (renew every 7 days for free Apple IDs) and trust the developer profile in **Settings → General → VPN & Device Management**.

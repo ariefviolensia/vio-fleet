@@ -1,63 +1,72 @@
-# Diehao fork Arif
+# Vio Fleet — Arif's Diehao Fork
 
-Fork dari Diehao v0.7.0 (`ldjx7/multi-agent-account-manager`,
-Apache-2.0, commit upstream `cd2d411`). Tujuan: akun-akun Diehao
-bisa dipanggil AI agent lain sebagai model per akun
-(`muse-1`..`muse-10`, `gemini-1`..N, `m365-1`..N, `claude-1`..N)
-lewat 9Router/Magpie/Hermes/OpenBot, tanpa kehilangan menu tambah
-akun, proxy per akun, dan kuota bawaan Diehao.
+A fork of Diehao v0.7.0 (`ldjx7/multi-agent-account-manager`,
+Apache-2.0, upstream commit `cd2d411`). Goal: Diehao accounts can be
+called by other AI agents as per-account models (`muse-1`..`muse-10`,
+`gemini-1`..N, `m365-1`..N, `claude-1`..N) through 9Router, Magpie,
+Hermes, or OpenBot, without losing Diehao's built-in add-account flow,
+per-account proxy, and quota tracking.
 
-Commit baseline upstream dan commit patch Arif dipisah agar merge
-update upstream tetap mudah.
+Upstream baseline commits and Arif's patch commits are kept separate so
+merging upstream updates stays easy.
 
-## Yang ditambah fork ini
+## What this fork adds
 
-1. **Gateway akun OpenAI-compatible** `src-tauri/src/account_gateway.rs`
-   - `GET http://127.0.0.1:19733/v1/models` — model per akun urut
-     urutan akun, metadata provider/alias/kuota/status login.
-     Tanpa cookie/token akun.
-   - `POST http://127.0.0.1:19733/v1/chat/completions` — body
-     OpenAI biasa (`model`, `messages`), balasan
-     `chat.completion` non-stream.
-   - Bearer token wajib. Token dibangkitkan saat pertama jalan dan
-     disimpan di settings store lokal (`accountGateway.token` di
-     `accounts.json` folder data aplikasi). Port dan saklar di
-     settings yang sama (`accountGateway.port`, `.enabled`);
-     command Tauri `get_account_gateway_status` /
-     `update_account_gateway_server` untuk UI.
-   - Antrean per akun: satu tugas aktif per akun, akun lain paralel.
-   - Timeout default 300 detik, bisa dioverride per request dengan
-     field tambahan `diehao_timeout_secs` (10–900).
-2. **Tool MCP akun** di server MCP lokal yang sudah ada
-   (`http://127.0.0.1:19732/mcp`, token Bearer server MCP):
-   `ask_account`, `list_accounts`, `quota_status`, sejajar 9
-   desktop tool. Tool akun tidak digerbangi saklar computer-use.
-   Server MCP lokal harus diaktifkan dulu di pengaturan Diehao.
-3. **Preset situs Copilot M365** di menu tambah akun situs kustom:
-   masuk `https://m365.cloud.microsoft/chat`, host login
-   Microsoft diizinkan. Akun M365 muncul sebagai model `m365-1`..N.
+1. **OpenAI-compatible account gateway** (`src-tauri/src/account_gateway.rs`)
+   - `GET http://127.0.0.1:19733/v1/models` — one model per account, in
+     account order, with provider/alias/quota/login-status metadata.
+     No account cookies or tokens are exposed.
+   - `POST http://127.0.0.1:19733/v1/chat/completions` — standard
+     OpenAI body (`model`, `messages`), non-streaming
+     `chat.completion` reply.
+   - Bearer token required. The token is generated on first run and
+     stored in the local settings store (`accountGateway.token` in
+     `accounts.json` inside the app data folder). Port and on/off switch
+     live in the same settings (`accountGateway.port`, `.enabled`);
+     Tauri commands `get_account_gateway_status` /
+     `update_account_gateway_server` serve the UI.
+   - Per-account queue: one active task per account, other accounts run
+     in parallel.
+   - Default timeout 300 seconds, overridable per request with the
+     extra field `diehao_timeout_secs` (10–900).
+2. **Account MCP tools** on the existing local MCP server
+   (`http://127.0.0.1:19732/mcp`, MCP server Bearer token):
+   `ask_account`, `list_accounts`, `quota_status`, alongside the 9
+   desktop tools. Account tools are not gated by the computer-use
+   switch. The local MCP server must be enabled in Diehao settings
+   first.
+3. **Microsoft 365 Copilot preset** in the custom-site add-account
+   menu: entry `https://m365.cloud.microsoft/chat`, Microsoft login
+   hosts allowed. M365 accounts appear as models `m365-1`..N.
+4. **"Inject into 9Router" + "Patch 9Router" buttons** (stage 2, see
+   below).
+5. **ProxyScrape Proxy API menu** in the Proxy Pool modal (stage 3):
+   fetch free proxies by country, test connection/latency/exit IP, and
+   click Connect to save the proxy to the pool and attach it to the
+   active account with exit-IP verification. Free proxies can snoop on
+   traffic; the panel says so.
 
-## Batas jujur tahap ini
+## Honest limits at this stage
 
-- Hanya provider native (Muse, Hark, Cue, ChatGPT Dot, Doubao)
-  yang bisa menjawab lewat gateway/MCP, memakai jalur direct chat
-  bawaan Diehao. Akun situs kustom (Gemini, Claude, M365,
-  ChatGPT web) terdaftar sebagai model dan kuota/login/proxy-nya
-  terkelola, tetapi `chat/completions`/`ask_account` menjawab
-  **501** sampai jalur otomasi WebView untuk situs kustom dibangun.
-- Streaming belum didukung; kirim `stream: false`.
-- `messages` diratakan menjadi satu prompt; utas direct chat akun
-  bersifat stateful sehingga riwayat menumpuk di utas akun.
-- Lampiran/tool-calling OpenAI belum diterjemahkan.
-- Approval tool dari akun Muse bisa membuat request menunggu
-  sampai timeout; setujui di jendela Diehao atau aktifkan
-  auto-approve sesuai kebijakan Arif.
-- Gateway hanya bind `127.0.0.1`. Untuk akses dari mesin lain
-  pakai Tailscale Serve, jangan buka ke publik.
+- Only native providers (Muse, Hark, Cue, ChatGPT Dot, Doubao) can
+  answer through the gateway/MCP, using Diehao's built-in direct-chat
+  path. Custom-site accounts (Gemini, Claude, M365, ChatGPT web) are
+  registered as models with quota/login/proxy managed, but
+  `chat/completions`/`ask_account` return **501** until WebView
+  automation for custom sites is built.
+- Streaming is not supported yet; send `stream: false`.
+- `messages` are flattened into a single prompt; the account's
+  direct-chat thread is stateful, so history accumulates there.
+- OpenAI attachments/tool-calling are not translated yet.
+- A Muse account tool approval can make a request wait until timeout;
+  approve it in the Diehao window or enable auto-approve per Arif's
+  policy.
+- The gateway binds `127.0.0.1` only. For access from another machine
+  use Tailscale Serve; never expose it publicly.
 
-## Build Windows (laptop/PC Arif)
+## Windows build (Arif's laptop/PC)
 
-Prasyarat: Rust stable (rustup), Node.js LTS, Visual Studio Build
+Prerequisites: Rust stable (rustup), Node.js LTS, Visual Studio Build
 Tools (MSVC), WebView2 Runtime.
 
 ```bat
@@ -68,70 +77,71 @@ cd src-tauri
 cargo build --release
 ```
 
-Installer Tauri (NSIS) bila Tauri CLI tersedia:
+Tauri installer (NSIS) when the Tauri CLI is available:
 
 ```bat
 npm run tauri build
 ```
 
-Hasil exe di `src-tauri\target\release\`, installer di
-`src-tauri\target\release\bundle\nsis\`. Jangan timpa instalasi
-Diehao yang sedang dipakai sebelum hasil fork terbukti; jalankan
-exe fork terpisah dan login 1 akun uji dulu.
+The exe lands in `src-tauri\target\release\`, the installer in
+`src-tauri\target\release\bundle\nsis\`. Do not overwrite the Diehao
+installation in use before the fork build is proven; run the fork exe
+separately and log in one test account first.
 
-## Injek ke 9Router
+## Injecting into 9Router
 
-1. Jalankan fork, pastikan gateway hidup:
-   `GET http://127.0.0.1:19733/v1/models` dengan header
-   `Authorization: Bearer <token gateway>`.
-2. Di 9Router tambah provider OpenAI-compatible:
+1. Run the fork and confirm the gateway is alive:
+   `GET http://127.0.0.1:19733/v1/models` with header
+   `Authorization: Bearer <gateway token>`.
+2. In 9Router add an OpenAI-compatible provider:
    - Base URL: `http://127.0.0.1:19733/v1`
-   - API key: token gateway di atas.
-   - Model: `muse-1`, `muse-2`, ... sesuai daftar `/v1/models`.
-3. Buat combo di 9Router, mis. `muse-auto` berisi
-   `muse-1 -> muse-2 -> muse-3` sebagai fallback kuota, dan
-   `gemini-video` untuk akun Gemini berkuota Flow (chat gateway
-   Gemini masih 501; combo ini untuk tahap otomasi WebView).
-4. Magpie: petakan agent ke model/combo itu, mis.
-   `magpie <agent> 9router/muse-auto` sesuai sintaks Magpie
-   terpasang; simpan sebagai profil snapshot.
+   - API key: the gateway token above.
+   - Models: `muse-1`, `muse-2`, ... as listed by `/v1/models`.
+3. Create combos in 9Router, e.g. `muse-auto` containing
+   `muse-1 -> muse-2 -> muse-3` as quota fallback, and `gemini-video`
+   for Gemini accounts with Flow quota (Gemini gateway chat is still
+   501; that combo is for the WebView automation stage).
+4. Magpie: map agents to those models/combos, e.g.
+   `magpie <agent> 9router/muse-auto` per the installed Magpie syntax;
+   save it as a profile snapshot.
 
-Contoh panggilan langsung:
+Direct call example:
 
 ```bat
 curl http://127.0.0.1:19733/v1/chat/completions ^
-  -H "Authorization: Bearer <token gateway>" ^
+  -H "Authorization: Bearer <gateway token>" ^
   -H "Content-Type: application/json" ^
-  -d "{\"model\":\"muse-1\",\"messages\":[{\"role\":\"user\",\"content\":\"balas: muse-1-ok\"}]}"
+  -d "{\"model\":\"muse-1\",\"messages\":[{\"role\":\"user\",\"content\":\"reply: muse-1-ok\"}]}"
 ```
 
-Contoh MCP (Hermes/OpenBot): daftarkan server HTTP
-`http://127.0.0.1:19732/mcp` dengan Bearer token MCP lokal,
-lalu panggil tool `ask_account` dengan
-`{"model":"muse-1","prompt":"balas: muse-1-ok"}`.
+MCP example (Hermes/OpenBot): register the HTTP server
+`http://127.0.0.1:19732/mcp` with the local MCP Bearer token, then call
+the `ask_account` tool with
+`{"model":"muse-1","prompt":"reply: muse-1-ok"}`.
 
-## Verifikasi tahap 1
+## Stage 1 verification
 
-- Frontend: `npm ci` + `npm run build` di VM lulus (exit 0).
-- Unit test pemetaan model ada di `account_gateway.rs`
+- Frontend: `npm ci` + `npm run build` pass in the VM (exit 0).
+- Model-mapping unit tests live in `account_gateway.rs`
   (`cargo test account_gateway`).
-- Compile Rust penuh dan uji akun nyata dilakukan di laptop
-  Windows karena VM tidak punya toolchain GUI/WebView2 Windows.
+- Full Rust compile and real-account tests run on the Windows laptop
+  because the VM has no Windows GUI/WebView2 toolchain.
 
-## Tahap 2: tombol Suntik ke 9Router + Patch 9Router
+## Stage 2: "Inject into 9Router" + "Patch 9Router" buttons
 
-Form provider 9Router menolak Base URL localhost ("URL not allowed"),
-jadi aplikasi menyuntik langsung ke database 9Router
-(`%APPDATA%\9router\db\data.sqlite`): backup dulu, upsert node
-openai-compatible prefix `diehao` + koneksi apikey token gateway,
-combo `muse-auto` fallback `diehao/muse-1 -> diehao/muse-2 -> ...`.
-Idempotent, model muncul tanpa restart 9Router.
+The 9Router provider form rejects localhost base URLs ("URL not
+allowed"), so the app injects directly into the 9Router database
+(`%APPDATA%\9router\db\data.sqlite`): back up first, upsert an
+openai-compatible node with prefix `diehao` plus an apikey connection
+holding the gateway token, and the `muse-auto` combo with fallback
+`diehao/muse-1 -> diehao/muse-2 -> ...`. Idempotent; models appear
+without restarting 9Router.
 
-Cara pakai: buka modal Brain tab MCP, bagian "9Router — Suntik &
-Patch". Tombol **Suntik ke 9Router** mendaftarkan/memutakhirkan
-provider. Tombol **Patch 9Router** untuk sesudah 9Router update:
-suntik ulang provider/combo + patch cookie `__Host-*` Muse Web
-(port dari patch-muse-host-cookie.ps1), backup dulu, restart 9Router
-agar patch cookie aktif. Saklar suntik otomatis default nyala:
-saat aplikasi jalan dan 9Router lokal terdeteksi, provider/combo
-yang belum mutakhir disuntik diam-diam.
+How to use: open the Brain modal, MCP tab, "9Router — Inject & Patch"
+section. The **Inject into 9Router** button registers/refreshes the
+provider. The **Patch 9Router** button is for after a 9Router update:
+re-inject provider/combo plus apply the Muse Web `__Host-*` cookie
+patch (ported from patch-muse-host-cookie.ps1), with backups first;
+restart 9Router for the cookie patch to take effect. Auto-inject is on
+by default: when the app runs and a local 9Router is detected, a stale
+provider/combo is quietly re-injected.
