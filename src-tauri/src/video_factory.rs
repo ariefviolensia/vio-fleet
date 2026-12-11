@@ -234,7 +234,7 @@ pub fn mutate(store: &mut VfStore, action: &str, payload: &Value) -> Result<Valu
       Ok(json!({ "ok": true }))
     }
     "add_clip" => {
-      let tier = { let t = s(payload, "tier"); if t == "fast" { "fast".into() } else { "lite".into() } };
+      let tier: String = { let t = s(payload, "tier"); if t == "fast" { "fast".into() } else { "lite".into() } };
       let clip = VfClip { id: new_id("clip"), scene: s(payload, "scene"), prompt: s(payload, "prompt"), duration_secs: u(payload, "durationSecs", 8).clamp(1, 60), tier, notes: s(payload, "notes"), ..Default::default() };
       if clip.scene.is_empty() || clip.prompt.is_empty() { return Err("scene and prompt are required".into()); }
       let id = clip.id.clone();
@@ -243,7 +243,7 @@ pub fn mutate(store: &mut VfStore, action: &str, payload: &Value) -> Result<Valu
     }
     "split_script" => {
       // One clip per non-empty script line: "Scene | Veo prompt" or plain line.
-      let tier = { let t = s(payload, "tier"); if t == "fast" { "fast".into() } else { "lite".into() } };
+      let tier: String = { let t = s(payload, "tier"); if t == "fast" { "fast".into() } else { "lite".into() } };
       let lines: Vec<String> = s(payload, "script").lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
       if lines.is_empty() { return Err("script is empty".into()); }
       let p = find_project(store, &s(payload, "projectId"))?;
