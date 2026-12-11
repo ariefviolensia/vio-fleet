@@ -692,7 +692,7 @@ pub(crate) async fn read_http_request(stream: &mut TcpStream) -> Result<(String,
     let mut pos = 0usize;
     loop {
       while raw[pos..].windows(2).position(|w| w == b"\r\n").is_none() {
-        if raw.len() > 2 * 1024 * 1024 + 65_536 {
+        if raw.len() > 72 * 1024 * 1024 + 65_536 {
           return Err("请求体过大".to_string());
         }
         let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
@@ -713,7 +713,7 @@ pub(crate) async fn read_http_request(stream: &mut TcpStream) -> Result<(String,
       if chunk_len == 0 {
         break;
       }
-      if decoded.len().saturating_add(chunk_len) > 2 * 1024 * 1024 {
+      if decoded.len().saturating_add(chunk_len) > 72 * 1024 * 1024 {
         return Err("请求体过大".to_string());
       }
       while raw.len() < pos + chunk_len + 2 {
@@ -736,7 +736,7 @@ pub(crate) async fn read_http_request(stream: &mut TcpStream) -> Result<(String,
     .get("content-length")
     .and_then(|v| v.parse().ok())
     .unwrap_or(0);
-  if content_len > 2 * 1024 * 1024 {
+  if content_len > 72 * 1024 * 1024 {
     return Err("请求体过大".to_string());
   }
   let mut body = buf[header_end + 4..].to_vec();
@@ -768,9 +768,33 @@ pub fn account_tools_to_mcp_list() -> Vec<Value> {
         "properties": {
           "model": { "type": "string", "description": "Nama model akun, contoh muse-1" },
           "prompt": { "type": "string", "description": "Pertanyaan/perintah untuk akun" },
-          "timeout_secs": { "type": "integer", "description": "Batas tunggu detik, default 300" }
+          "timeout_secs": { "type": "integer", "description": "Batas tunggu detik, default 300" },
+          "session": { "type": "string", "description": "Sesi per tugas (diehao_session): memisahkan tugas di registry + penanda prompt" },
+          "async": { "type": "boolean", "description": "true = jalan di latar, balas requestId; pantau task_status, jawab approval via resolve_approval" }
         },
         "required": ["model", "prompt"]
+      }
+    }),
+    json!({
+      "name": "task_status",
+      "description": "Status tugas gateway per request id (queued/running/tool/waiting_approval/done/error + event + approval menunggu). Tanpa request_id: daftar tugas.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": { "type": "string", "description": "Opsional: request id tugas" }
+        }
+      }
+    }),
+    json!({
+      "name": "resolve_approval",
+      "description": "Jawab approval yang ditunggu akun pada satu tugas gateway: approve, deny, atau decision eksak dari opsi approval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "request_id": { "type": "string", "description": "Request id tugas" },
+          "decision": { "type": "string", "description": "approve | deny | decision opsi" }
+        },
+        "required": ["request_id", "decision"]
       }
     }),
     json!({
@@ -811,6 +835,8 @@ async fn call_account_tool(
             "quotaText": m.quota_text,
             "quotaPercent": m.quota_percent,
             "directChat": m.direct,
+            "ready": m.ready(),
+            "actionNeeded": m.action_needed(),
           })
         })
         .collect();
@@ -853,10 +879,63 @@ async fn call_account_tool(
         .get("timeout_secs")
         .and_then(|v| v.as_u64())
         .unwrap_or(crate::account_gateway::DEFAULT_TIMEOUT_SECS);
-      let outcome = crate::account_gateway::ask_account(mgr, app, model, prompt, timeout)
+      let session = tool_args
+        .get("session")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.trim().is_empty());
+      let request_id = uuid::Uuid::new_v4().hyphenated().to_string();
+      let opts = crate::account_gateway::AskOptions {
+        attachments: Vec::new(),
+        session: session.clone(),
+        request_id: Some(request_id.clone()),
+        event_tx: None,
+      };
+      if tool_args.get("async").and_then(|v| v.as_bool()).unwrap_or(false) {
+        crate::account_gateway::register_task(&request_id, model, session.clone());
+        let mgr2 = mgr.clone();
+        let app2 = app.clone();
+        let model2 = model.to_string();
+        let prompt2 = prompt.to_string();
+        tauri::async_runtime::spawn(async move {
+          let _ = crate::account_gateway::ask_account_ex(&mgr2, &app2, &model2, &prompt2, timeout, opts).await;
+        });
+        return Ok(json!({"requestId": request_id, "status": "queued", "session": session}).to_string());
+      }
+      let outcome = crate::account_gateway::ask_account_ex(mgr, app, model, prompt, timeout, opts)
         .await
         .map_err(|e| e.message().to_string())?;
-      Ok(outcome.content)
+      if outcome.media.is_empty() {
+        Ok(outcome.content)
+      } else {
+        Ok(format!(
+          "{}\n\n[diehao media] {}",
+          outcome.content,
+          json!({"requestId": outcome.request_id, "media": outcome.media})
+        ))
+      }
+    }
+    "task_status" => {
+      match tool_args.get("request_id").and_then(|v| v.as_str()).filter(|r| !r.trim().is_empty()) {
+        Some(id) => crate::account_gateway::task_status_json(id)
+          .map(|v| v.to_string())
+          .ok_or_else(|| format!("request id '{id}' tidak dikenal")),
+        None => Ok(crate::account_gateway::list_tasks_json().to_string()),
+      }
+    }
+    "resolve_approval" => {
+      let request_id = tool_args
+        .get("request_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "argumen request_id wajib".to_string())?;
+      let decision = tool_args
+        .get("decision")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "argumen decision wajib".to_string())?;
+      crate::account_gateway::resolve_task_approval(mgr, app, request_id, decision)
+        .await
+        .map(|v| v.to_string())
+        .map_err(|e| e.message().to_string())
     }
     other => Err(format!("tool akun tidak dikenal: {other}")),
   }
@@ -932,7 +1011,7 @@ async fn handle_local_mcp_http(
     "tools/call" => {
       let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
       let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-      if matches!(tool_name, "ask_account" | "list_accounts" | "quota_status") {
+      if matches!(tool_name, "ask_account" | "list_accounts" | "quota_status" | "task_status" | "resolve_approval") {
         // Fork Arif: tool akun tidak digerbangi computer-use.
         match call_account_tool(&mgr, &app, tool_name, &tool_args).await {
           Ok(text) => json!({

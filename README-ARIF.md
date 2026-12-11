@@ -145,3 +145,39 @@ patch (ported from patch-muse-host-cookie.ps1), with backups first;
 restart 9Router for the cookie patch to take effect. Auto-inject is on
 by default: when the app runs and a local 9Router is detected, a stale
 provider/combo is quietly re-injected.
+
+## Stage 4 (arif4): English UI, streaming, attachments, events, approval, sessions
+
+- **English UI**: English is now the default language (Chinese only when
+  explicitly selected). All 1,327 `t()` UI strings have English entries
+  (1 missing key fixed); fork-added Indonesian UI strings translated.
+  Remaining CJK in source is i18n keys, backend-message matching, mention
+  keywords, and the Simplified Chinese language option itself.
+- **Streaming SSE**: `POST /v1/chat/completions` with `"stream": true`
+  returns `text/event-stream` OpenAI `chat.completion.chunk` deltas polled
+  from the account reply, `event: diehao` status lines, final chunk with
+  `finish_reason: "stop"`, then `data: [DONE]`. Non-stream unchanged.
+- **Attachments in**: OpenAI content parts `image_url` (data URI only),
+  `file` (`file_data` data URI + `filename`), and `input_audio` are
+  forwarded to the native direct-chat upload path (max 6). External
+  http(s) URLs are rejected (no SSRF fetch). **Attachments out**: account
+  reply media is returned structured as `diehao.media` (non-stream) /
+  `diehao_media` delta (stream) / MCP text suffix.
+- **Structured task events**: every request gets a request id (body
+  `diehao_request_id` or header `X-Diehao-Request-Id`). `GET /v1/tasks`,
+  `GET /v1/tasks/{id}` expose status
+  queued/running/tool/waiting_approval/done/error plus the event log.
+  `"diehao_async": true` returns 202 immediately for polling. MCP tools:
+  `task_status`, `resolve_approval`; `ask_account` gained `session` and
+  `async` arguments.
+- **Approval forwarding**: when an account waits for approval, the task
+  shows `waiting_approval` with summary and options; answer with
+  `POST /v1/tasks/{id}/approval {"decision":"approve"|"deny"|<option>}`
+  or MCP `resolve_approval`. This uses the same sentinel path as the UI
+  (`resolve_direct_approval`). Approval wait does not consume the task
+  timeout (capped at 30 minutes).
+- **Per-task sessions**: body `diehao_session` or header
+  `X-Diehao-Session` separates tasks in the registry and tags the prompt.
+  Honest boundary: Diehao has one direct thread per account, so sessions
+  are logical separation, not parallel native threads; tasks on one
+  account still serialize.

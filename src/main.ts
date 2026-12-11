@@ -2976,7 +2976,7 @@ async function openCommunityModal(force = false): Promise<void> {
 }
 
 function renderAppLogoSvg(className: string): string {
-  return `<svg class="${className}" viewBox="0 0 512 512" aria-label="叠号" role="img"><rect x="20" y="20" width="472" height="472" rx="112" fill="#1556E8"/><rect x="127" y="130" width="302" height="210" rx="36" fill="#65DED0"/><rect x="83" y="172" width="302" height="210" rx="36" fill="#F7FAFF"/><circle cx="234" cy="247" r="33" fill="#1556E8"/><path d="M 167 333 C 167 308 190 290 220 290 H 248 C 278 290 301 308 301 333 Q 301 342 292 342 H 176 Q 167 342 167 333 Z" fill="#1556E8"/></svg>`;
+  return `<svg class="${className}" viewBox="0 0 512 512" aria-label="Diehao-Arif" role="img"><rect x="20" y="20" width="472" height="472" rx="112" fill="#1556E8"/><rect x="127" y="130" width="302" height="210" rx="36" fill="#65DED0"/><rect x="83" y="172" width="302" height="210" rx="36" fill="#F7FAFF"/><circle cx="234" cy="247" r="33" fill="#1556E8"/><path d="M 167 333 C 167 308 190 290 220 290 H 248 C 278 290 301 308 301 333 Q 301 342 292 342 H 176 Q 167 342 167 333 Z" fill="#1556E8"/></svg>`;
 }
 
 function normalizeCloudProviderUi(provider?: CloudSyncProvider | null): "self_hosted" | "webdav" {
@@ -7450,20 +7450,20 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
 
       <div class="mcp-section-box">
         <div class="mcp-section-head">
-          <span class="mcp-section-title">9Router — Suntik &amp; Patch (Diehao-Arif)</span>
-          <span class="cu-perm-pill ${bModal.routerStatus?.providerRegistered ? "ok" : "warn"}">${bModal.routerStatus ? (bModal.routerStatus.providerRegistered ? "diehao terdaftar" : bModal.routerStatus.detected ? "belum disuntik" : "9Router tidak terdeteksi") : "memuat..."}</span>
+          <span class="mcp-section-title">9Router — Inject &amp; Patch (Diehao-Arif)</span>
+          <span class="cu-perm-pill ${bModal.routerStatus?.providerRegistered ? "ok" : "warn"}">${bModal.routerStatus ? (bModal.routerStatus.providerRegistered ? "diehao registered" : bModal.routerStatus.detected ? "not injected yet" : "9Router not detected") : "loading..."}</span>
         </div>
         <div class="modal-hint">
-          Model akun: ${escapeHtml((bModal.routerStatus?.models ?? []).join(", ") || "-")}<br/>
+          Account models: ${escapeHtml((bModal.routerStatus?.models ?? []).join(", ") || "-")}<br/>
           Combo muse-auto: ${escapeHtml((bModal.routerStatus?.comboModels ?? []).join(", ") || "-")}<br/>
-          Patch cookie Muse: ${escapeHtml(bModal.routerStatus?.patchStatus ?? "-")}${bModal.routerStatus?.routerVersion ? ` · 9Router v${escapeHtml(bModal.routerStatus.routerVersion)}` : ""}${bModal.routerStatus?.lastInjectAt ? `<br/>Terakhir suntik: ${escapeHtml(bModal.routerStatus.lastInjectAt)}` : ""}
+          Muse cookie patch: ${escapeHtml(bModal.routerStatus?.patchStatus ?? "-")}${bModal.routerStatus?.routerVersion ? ` · 9Router v${escapeHtml(bModal.routerStatus.routerVersion)}` : ""}${bModal.routerStatus?.lastInjectAt ? `<br/>Last inject: ${escapeHtml(bModal.routerStatus.lastInjectAt)}` : ""}
         </div>
         <label class="modal-check-row">
           <input id="router-auto-inject" class="setting-checkbox" type="checkbox" ${bModal.routerStatus?.autoInject ? "checked" : ""} ${saving || bModal.routerBusy ? "disabled" : ""} />
-          <span>Suntik otomatis saat aplikasi jalan (hanya bila 9Router lokal terdeteksi)</span>
+          <span>Auto-inject on app start (only when local 9Router is detected)</span>
         </label>
         <div class="mcp-btn-row">
-          <button id="router-inject-btn" class="mini-btn primary" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>${bModal.routerBusy ? "Memproses..." : "Suntik ke 9Router"}</button>
+          <button id="router-inject-btn" class="mini-btn primary" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>${bModal.routerBusy ? "Processing..." : "Inject into 9Router"}</button>
           <button id="router-patch-btn" class="mini-btn" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>Patch 9Router</button>
           <button id="router-refresh-btn" class="mini-btn" type="button" ${saving || bModal.routerBusy ? "disabled" : ""}>Refresh status</button>
         </div>
@@ -7880,24 +7880,24 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="relay-proxy-card">
             <div class="relay-proxy-head">
               <span class="relay-proxy-title-row"><strong>Proxy API (ProxyScrape)</strong></span>
-              <span class="modal-desc">${(ppModal.proxyApiEntries ?? []).length} proxy${ppModal.proxyApiFetchedAt ? ` · diambil ${new Date(ppModal.proxyApiFetchedAt).toLocaleTimeString()}` : ""}</span>
+              <span class="modal-desc">${(ppModal.proxyApiEntries ?? []).length} proxy${ppModal.proxyApiFetchedAt ? ` · fetched ${new Date(ppModal.proxyApiFetchedAt).toLocaleTimeString()}` : ""}</span>
             </div>
-            <div class="modal-desc" style="color:var(--warn,#e0a800)">Peringatan: proxy gratis pihak ketiga bisa mengintip lalu lintas. Hanya dipakai bila kamu klik Connect, jangan untuk akun sensitif tanpa sadar risiko.</div>
+            <div class="modal-desc" style="color:var(--warn,#e0a800)">Warning: free third-party proxies can inspect traffic. Used only when you click Connect; do not use for sensitive accounts without accepting the risk.</div>
             <div class="sync-inline-row">
               <input id="proxy-api-url-input" class="modal-input" maxlength="2048" value="${escapeHtml(ppModal.proxyApiUrlDraft ?? "")}" autocomplete="off" spellcheck="false" ${ppModal.proxyApiBusy ? "disabled" : ""} />
               <input id="proxy-api-country-input" class="modal-input" maxlength="8" style="max-width:90px" placeholder="sg" value="${escapeHtml(ppModal.proxyApiCountryDraft ?? "sg")}" autocomplete="off" spellcheck="false" ${ppModal.proxyApiBusy ? "disabled" : ""} />
-              <button id="proxy-api-fetch-btn" class="btn mini-test-btn" type="button" ${ppModal.proxyApiBusy ? "disabled" : ""}>${ppModal.proxyApiBusy === "fetch" ? "Mengambil..." : "Ambil daftar"}</button>
-              <button id="proxy-api-testall-btn" class="btn mini-test-btn" type="button" ${ppModal.proxyApiBusy || !(ppModal.proxyApiEntries ?? []).length ? "disabled" : ""}>${ppModal.proxyApiBusy === "testall" ? "Mengetes..." : "Tes 20 pertama"}</button>
+              <button id="proxy-api-fetch-btn" class="btn mini-test-btn" type="button" ${ppModal.proxyApiBusy ? "disabled" : ""}>${ppModal.proxyApiBusy === "fetch" ? "Fetching..." : "Fetch list"}</button>
+              <button id="proxy-api-testall-btn" class="btn mini-test-btn" type="button" ${ppModal.proxyApiBusy || !(ppModal.proxyApiEntries ?? []).length ? "disabled" : ""}>${ppModal.proxyApiBusy === "testall" ? "Testing..." : "Test first 20"}</button>
             </div>
             ${ppModal.proxyApiError ? `<div class="update-error-box" role="alert">${escapeHtml(ppModal.proxyApiError)}</div>` : ""}
             ${ppModal.proxyApiMsg ? `<div class="relay-proxy-status">${escapeHtml(ppModal.proxyApiMsg)}</div>` : ""}
             <div style="max-height:240px;overflow:auto">
               ${(ppModal.proxyApiEntries ?? []).slice(0, 100).map((e) => {
                 const tr = ppModal.proxyApiTests?.[e.url];
-                const status = tr ? (tr.ok ? `hidup ${tr.latencyMs}ms${tr.exitIp ? ` · keluar ${tr.exitIp}${tr.exitLocation ? ` (${tr.exitLocation})` : ""}` : ""}` : `mati: ${tr.message}`) : "belum dites";
+                const status = tr ? (tr.ok ? `alive ${tr.latencyMs}ms${tr.exitIp ? ` · exit ${tr.exitIp}${tr.exitLocation ? ` (${tr.exitLocation})` : ""}` : ""}` : `dead: ${tr.message}`) : "not tested";
                 return `<div class="sync-inline-row" style="align-items:center">
                   <span style="flex:1;font-family:monospace">${escapeHtml(e.protocol)}://${escapeHtml(e.ip)}:${e.port} · ${escapeHtml(e.country)} · ${escapeHtml(status)}</span>
-                  <button class="btn mini-test-btn" data-proxy-api-test="${escapeHtml(e.url)}" type="button" ${ppModal.proxyApiBusy ? "disabled" : ""}>Tes</button>
+                  <button class="btn mini-test-btn" data-proxy-api-test="${escapeHtml(e.url)}" type="button" ${ppModal.proxyApiBusy ? "disabled" : ""}>Test</button>
                   <button class="btn mini-test-btn" data-proxy-api-connect="${escapeHtml(e.url)}" type="button" ${ppModal.proxyApiBusy ? "disabled" : ""}>Connect</button>
                 </div>`;
               }).join("")}

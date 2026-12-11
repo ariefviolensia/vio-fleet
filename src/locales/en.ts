@@ -1436,4 +1436,5 @@ export const english = {
   "勾选要显示的平台或分组，使用上下按钮调整先后顺序（「全部」固定在首位）。": "Check tabs to display and adjust order (“All” stays first).",
   "{0} 项": "{0} items",
   "已保存筛选栏设置": "Filter bar preferences saved",
+  "已配置": "Configured",
 } as const;

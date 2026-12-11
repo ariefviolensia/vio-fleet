@@ -14,6 +14,7 @@
 
 use crate::browser_bridge::{constant_time_eq, generate_bridge_token};
 use crate::mcp_bridge::{read_http_request, write_http_response};
+use crate::protocol_client::DirectUploadAttachment;
 use crate::providers::ProviderId;
 use crate::session_manager::SessionManager;
 use crate::storage::{
@@ -26,7 +27,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
@@ -38,6 +41,15 @@ pub enum GatewayError {
   NotImplemented(String),
   Upstream(String),
   Timeout(String),
+  /// Error upstream terklasifikasi: status HTTP masuk akal, kode
+  /// terstruktur, pesan Inggris, tindakan untuk Arif. Teks Cina
+  /// mentah tidak diteruskan ke klien (9Router/OpenBot).
+  Classified {
+    status: u16,
+    code: &'static str,
+    message: String,
+    action: Option<String>,
+  },
 }
 
 impl GatewayError {
@@ -48,6 +60,7 @@ impl GatewayError {
       GatewayError::NotImplemented(_) => 501,
       GatewayError::Upstream(_) => 502,
       GatewayError::Timeout(_) => 504,
+      GatewayError::Classified { status, .. } => *status,
     }
   }
   pub fn message(&self) -> &str {
@@ -57,17 +70,118 @@ impl GatewayError {
       | GatewayError::NotImplemented(m)
       | GatewayError::Upstream(m)
       | GatewayError::Timeout(m) => m,
+      GatewayError::Classified { message, .. } => message,
+    }
+  }
+  pub fn error_code(&self) -> &str {
+    match self {
+      GatewayError::BadRequest(_) => "bad_request",
+      GatewayError::NotFound(_) => "model_not_found",
+      GatewayError::NotImplemented(_) => "not_implemented",
+      GatewayError::Upstream(_) => "upstream_error",
+      GatewayError::Timeout(_) => "gateway_timeout",
+      GatewayError::Classified { code, .. } => code,
     }
   }
   pub fn to_openai_json(&self) -> Value {
+    let action = match self {
+      GatewayError::Classified { action, .. } => action.clone(),
+      _ => None,
+    };
     json!({
       "error": {
         "message": self.message(),
         "type": "diehao_gateway_error",
-        "code": self.status_code(),
+        "code": self.error_code(),
+        "param": Value::Null,
+        "diehao": {
+          "httpStatus": self.status_code(),
+          "action": action,
+        },
       }
     })
   }
+  /// Klasifikasi error upstream (sering berbahasa Cina dari protokol
+  /// akun) menjadi status/kode/pesan Inggris + tindakan Arif.
+  pub fn upstream(raw: &str, model: &str) -> GatewayError {
+    let (status, code, message, action) = translate_upstream_error(raw, model);
+    GatewayError::Classified { status, code, message, action }
+  }
+}
+
+
+fn contains_cjk(text: &str) -> bool {
+  text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+}
+
+/// Petakan pesan error akun (Cina/Inggris) ke (HTTP status, kode,
+/// pesan Inggris, tindakan). Teks Cina mentah tidak pernah lolos.
+pub fn translate_upstream_error(
+  raw: &str,
+  model: &str,
+) -> (u16, &'static str, String, Option<String>) {
+  let r = raw;
+  let lower = r.to_ascii_lowercase();
+  let open_account = format!(
+    "Open account {model} in Diehao-Arif, complete sign-in/onboarding/approval there, then retry."
+  );
+  if r.contains("登录授权") || r.contains("未登录") || r.contains("登录已过期")
+    || r.contains("会话无效") || r.contains("登录态") || r.contains("请先完成登录")
+    || lower.contains("not signed in") || lower.contains("needs auth")
+  {
+    return (409, "account_not_authenticated",
+      format!("Account {model} is not signed in or its sign-in/onboarding is incomplete."),
+      Some(open_account));
+  }
+  if r.contains("归属") {
+    return (409, "account_ownership_conflict",
+      format!("Account {model} has an ownership conflict that must be resolved first."),
+      Some(format!("Open Diehao-Arif and resolve the account ownership decision for {model}, then retry.")));
+  }
+  if r.contains("验证码") || r.contains("风控") || r.contains("人机验证")
+    || lower.contains("captcha") || lower.contains("verification required")
+  {
+    return (409, "verification_required",
+      format!("Account {model} requires verification before it can reply."),
+      Some(format!("Open account {model} in Diehao-Arif and complete the verification, then retry.")));
+  }
+  if r.contains("审批") || r.contains("等待授权") || lower.contains("waiting approval")
+    || lower.contains("pending approval")
+  {
+    return (409, "waiting_approval",
+      format!("Account {model} is waiting for approval."),
+      Some("Approve or deny via POST /v1/tasks/{requestId}/approval or in the Diehao-Arif window.".to_string()));
+  }
+  if r.contains("额度") || r.contains("限额") || r.contains("用尽") || r.contains("耗尽")
+    || lower.contains("quota") || lower.contains("rate limit")
+  {
+    return (429, "quota_exhausted",
+      format!("Account {model} has no quota left or is rate-limited."),
+      Some("Wait for the quota reset or use another account model (see GET /v1/models).".to_string()));
+  }
+  if r.contains("CVM") || r.contains("网页端") {
+    return (409, "requires_web_view",
+      format!("Account {model} must be used through its web view right now."),
+      Some(open_account));
+  }
+  if r.contains("超时") || lower.contains("timeout") || lower.contains("timed out") {
+    return (504, "upstream_timeout",
+      format!("Account {model} timed out while replying."),
+      Some("Retry, or check the account in Diehao-Arif if it keeps timing out.".to_string()));
+  }
+  if r.contains("离线") || r.contains("未连接") || r.contains("连接失败")
+    || lower.contains("offline") || lower.contains("connection failed")
+  {
+    return (503, "account_offline",
+      format!("Account {model} is offline or not connected."),
+      Some(open_account));
+  }
+  if contains_cjk(r) {
+    return (502, "upstream_error",
+      format!("Account {model} failed to reply (upstream error)."),
+      Some(format!("Open account {model} in Diehao-Arif to check its status, then retry.")));
+  }
+  (502, "upstream_error", r.trim().to_string(), None)
 }
 
 #[derive(Debug, Clone)]
@@ -97,8 +211,28 @@ impl GatewayModel {
         "quotaText": self.quota_text,
         "quotaPercent": self.quota_percent,
         "directChat": self.direct,
+        "ready": self.ready(),
+        "actionNeeded": self.action_needed(),
       }
     })
+  }
+}
+
+impl GatewayModel {
+  pub fn ready(&self) -> bool {
+    self.direct && self.auth_state == "authenticated"
+  }
+  pub fn action_needed(&self) -> Option<String> {
+    if !self.direct {
+      Some("Custom-site WebView account: sign-in/quota/proxy are managed in Diehao-Arif; automated chat is not available yet.".to_string())
+    } else if self.auth_state != "authenticated" {
+      Some(format!(
+        "Open account {} in Diehao-Arif and complete sign-in/onboarding/approval there, then retry.",
+        self.model
+      ))
+    } else {
+      None
+    }
   }
 }
 
@@ -248,15 +382,427 @@ pub fn flatten_messages(messages: &[Value]) -> Result<String, GatewayError> {
   }
   if parts.is_empty() {
     return Err(GatewayError::BadRequest(
-      "messages kosong atau tanpa teks".to_string(),
+      "messages is empty or has no text".to_string(),
     ));
   }
   Ok(parts.join("\n\n"))
 }
 
+
+// ===== Tahap 4: registry tugas, event terstruktur, lampiran, sesi =====
+
+#[derive(Debug, Clone)]
+pub struct TaskRecord {
+  pub id: String,
+  pub model: String,
+  pub session: Option<String>,
+  pub status: String, // queued|running|tool|waiting_approval|done|error
+  pub created_at_ms: u64,
+  pub updated_at_ms: u64,
+  pub events: Vec<Value>,
+  pub approval: Option<Value>,
+  pub content: Option<String>,
+  pub media: Vec<Value>,
+  pub error: Option<String>,
+  pub provider_id: String,
+  pub uuid: String,
+  pub msg_id: Option<String>,
+}
+
+fn task_registry() -> &'static StdMutex<HashMap<String, TaskRecord>> {
+  static REG: OnceLock<StdMutex<HashMap<String, TaskRecord>>> = OnceLock::new();
+  REG.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn now_ms() -> u64 {
+  SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .map(|d| d.as_millis() as u64)
+    .unwrap_or(0)
+}
+
+pub fn register_task(id: &str, model: &str, session: Option<String>) {
+  let mut reg = task_registry().lock().unwrap_or_else(|e| e.into_inner());
+  // Batasi registry: buang tugas selesai tertua bila >100.
+  if reg.len() >= 100 {
+    let mut done: Vec<(u64, String)> = reg
+      .values()
+      .filter(|r| r.status == "done" || r.status == "error")
+      .map(|r| (r.updated_at_ms, r.id.clone()))
+      .collect();
+    done.sort();
+    for (_, old) in done.into_iter().take(20) {
+      reg.remove(&old);
+    }
+  }
+  let now = now_ms();
+  reg.insert(
+    id.to_string(),
+    TaskRecord {
+      id: id.to_string(),
+      model: model.to_string(),
+      session,
+      status: "queued".to_string(),
+      created_at_ms: now,
+      updated_at_ms: now,
+      events: Vec::new(),
+      approval: None,
+      content: None,
+      media: Vec::new(),
+      error: None,
+      provider_id: String::new(),
+      uuid: String::new(),
+      msg_id: None,
+    },
+  );
+  drop(reg);
+  record_task_event(id, "queued", json!({}));
+}
+
+pub fn record_task_event(id: &str, kind: &str, data: Value) -> Value {
+  let mut reg = task_registry().lock().unwrap_or_else(|e| e.into_inner());
+  let Some(rec) = reg.get_mut(id) else {
+    return json!({"type": kind, "requestId": id});
+  };
+  rec.updated_at_ms = now_ms();
+  match kind {
+    "queued" | "running" | "tool" | "waiting_approval" | "done" | "error" => {
+      rec.status = kind.to_string();
+    }
+    _ => {}
+  }
+  let mut ev = json!({
+    "seq": rec.events.len() + 1,
+    "ts": rec.updated_at_ms,
+    "type": kind,
+    "requestId": id,
+    "model": rec.model,
+    "session": rec.session,
+    "status": rec.status,
+  });
+  if let (Some(obj), Some(extra)) = (ev.as_object_mut(), data.as_object()) {
+    for (k, v) in extra {
+      obj.insert(k.clone(), v.clone());
+    }
+  }
+  rec.events.push(ev.clone());
+  if rec.events.len() > 300 {
+    rec.events.drain(0..100);
+  }
+  ev
+}
+
+fn update_task<F: FnOnce(&mut TaskRecord)>(id: &str, f: F) {
+  let mut reg = task_registry().lock().unwrap_or_else(|e| e.into_inner());
+  if let Some(rec) = reg.get_mut(id) {
+    f(rec);
+    rec.updated_at_ms = now_ms();
+  }
+}
+
+pub fn task_status_json(id: &str) -> Option<Value> {
+  let reg = task_registry().lock().unwrap_or_else(|e| e.into_inner());
+  reg.get(id).map(|r| {
+    json!({
+      "requestId": r.id,
+      "model": r.model,
+      "session": r.session,
+      "status": r.status,
+      "createdAtMs": r.created_at_ms,
+      "updatedAtMs": r.updated_at_ms,
+      "approval": r.approval,
+      "content": r.content,
+      "media": r.media,
+      "error": r.error,
+      "events": r.events,
+    })
+  })
+}
+
+pub fn list_tasks_json() -> Value {
+  let reg = task_registry().lock().unwrap_or_else(|e| e.into_inner());
+  let mut rows: Vec<Value> = reg
+    .values()
+    .map(|r| {
+      json!({
+        "requestId": r.id, "model": r.model, "session": r.session,
+        "status": r.status, "createdAtMs": r.created_at_ms,
+        "updatedAtMs": r.updated_at_ms,
+        "approval": r.approval, "error": r.error,
+      })
+    })
+    .collect();
+  rows.sort_by_key(|r| r["createdAtMs"].as_u64().unwrap_or(0));
+  json!({"tasks": rows})
+}
+
+/// Petakan status pesan direct ke status tugas gateway.
+pub fn status_kind(status: &GroupReplyStatus, stage_label: Option<&str>) -> &'static str {
+  match status {
+    GroupReplyStatus::Queued => "queued",
+    GroupReplyStatus::Sending => "running",
+    GroupReplyStatus::Streaming => {
+      let label = stage_label.unwrap_or("").to_ascii_lowercase();
+      if label.contains("tool") || label.contains("工具") {
+        "tool"
+      } else {
+        "running"
+      }
+    }
+    GroupReplyStatus::WaitingApproval => "waiting_approval",
+    GroupReplyStatus::Done => "done",
+    GroupReplyStatus::NeedsAuth | GroupReplyStatus::Error => "error",
+  }
+}
+
+/// Delta teks streaming: sisa bila konten tumbuh sebagai prefix,
+/// konten penuh bila ditulis ulang (klien menerima apa adanya).
+pub fn text_delta(sent: &str, current: &str) -> String {
+  if current.len() > sent.len() && current.starts_with(sent) {
+    current[sent.len()..].to_string()
+  } else if current == sent {
+    String::new()
+  } else {
+    current.to_string()
+  }
+}
+
+fn parse_data_uri(uri: &str) -> Result<(String, String), GatewayError> {
+  // data:<mime>;base64,<data>
+  let rest = uri.strip_prefix("data:").ok_or_else(|| {
+    GatewayError::BadRequest(
+      "attachments must be base64 data URIs; external URLs are not fetched by the gateway (anti-SSRF)".to_string(),
+    )
+  })?;
+  let (meta, data) = rest
+    .split_once(',')
+    .ok_or_else(|| GatewayError::BadRequest("invalid attachment data URI".to_string()))?;
+  if !meta.to_ascii_lowercase().contains(";base64") {
+    return Err(GatewayError::BadRequest(
+      "attachment data URI must use ;base64".to_string(),
+    ));
+  }
+  let mime = meta.split(';').next().unwrap_or("application/octet-stream");
+  let mime = if mime.is_empty() { "application/octet-stream" } else { mime };
+  Ok((mime.to_string(), data.trim().to_string()))
+}
+
+fn ext_for_mime(mime: &str) -> &'static str {
+  match mime {
+    "image/png" => "png",
+    "image/jpeg" => "jpg",
+    "image/gif" => "gif",
+    "image/webp" => "webp",
+    "application/pdf" => "pdf",
+    "text/plain" => "txt",
+    "audio/mpeg" => "mp3",
+    "audio/wav" | "audio/x-wav" => "wav",
+    _ => "bin",
+  }
+}
+
+/// Lampiran masuk OpenAI content parts -> DirectUploadAttachment
+/// jalur direct chat native (maks 6, sesuai batas protokol).
+/// Didukung: image_url data URI, file{file_data,filename},
+/// input_audio{data,format}. URL http(s) ditolak jujur.
+pub fn parse_attachments(messages: &[Value]) -> Result<Vec<DirectUploadAttachment>, GatewayError> {
+  let mut out: Vec<DirectUploadAttachment> = Vec::new();
+  for msg in messages {
+    let Some(items) = msg.get("content").and_then(|v| v.as_array()) else {
+      continue;
+    };
+    for it in items {
+      let ty = it.get("type").and_then(|v| v.as_str()).unwrap_or("");
+      let att = match ty {
+        "image_url" => {
+          let url = it
+            .get("image_url")
+            .and_then(|v| v.get("url").and_then(|u| u.as_str()).or_else(|| v.as_str()))
+            .unwrap_or("");
+          let (mime, b64) = parse_data_uri(url)?;
+          DirectUploadAttachment {
+            name: format!("image-{}.{}", out.len() + 1, ext_for_mime(&mime)),
+            mime_type: mime,
+            size: b64.len() * 3 / 4,
+            data_base64: b64,
+            local_path: None,
+          }
+        }
+        "file" => {
+          let f = it.get("file").cloned().unwrap_or(Value::Null);
+          let data = f.get("file_data").and_then(|v| v.as_str()).unwrap_or("");
+          let (mime, b64) = parse_data_uri(data)?;
+          DirectUploadAttachment {
+            name: f
+              .get("filename")
+              .and_then(|v| v.as_str())
+              .filter(|n| !n.trim().is_empty())
+              .unwrap_or("attachment.bin")
+              .to_string(),
+            mime_type: mime,
+            size: b64.len() * 3 / 4,
+            data_base64: b64,
+            local_path: None,
+          }
+        }
+        "input_audio" => {
+          let a = it.get("input_audio").cloned().unwrap_or(Value::Null);
+          let b64 = a.get("data").and_then(|v| v.as_str()).unwrap_or("").to_string();
+          if b64.is_empty() {
+            return Err(GatewayError::BadRequest("input_audio without data".to_string()));
+          }
+          let fmt = a.get("format").and_then(|v| v.as_str()).unwrap_or("mp3");
+          DirectUploadAttachment {
+            name: format!("audio-{}.{fmt}", out.len() + 1),
+            mime_type: format!("audio/{fmt}"),
+            size: b64.len() * 3 / 4,
+            data_base64: b64,
+            local_path: None,
+          }
+        }
+        _ => continue,
+      };
+      out.push(att);
+      if out.len() > 6 {
+        return Err(GatewayError::BadRequest(
+          "maximum 6 attachments per message (direct-chat limit)".to_string(),
+        ));
+      }
+    }
+  }
+  Ok(out)
+}
+
+/// Lampiran keluar dari balasan akun, terstruktur.
+pub fn media_to_json(media: &[crate::storage::GroupMediaAttachment]) -> Vec<Value> {
+  media
+    .iter()
+    .map(|m| {
+      json!({
+        "kind": m.kind,
+        "url": m.url,
+        "mimeType": m.mime_type,
+        "name": m.name,
+        "sizeBytes": m.size_bytes,
+        "textPreview": m.text_preview,
+      })
+    })
+    .collect()
+}
+
+#[derive(Default)]
+pub struct AskOptions {
+  pub attachments: Vec<DirectUploadAttachment>,
+  pub session: Option<String>,
+  pub request_id: Option<String>,
+  /// Kanal event streaming: {type:delta|queued|running|tool|
+  /// waiting_approval|done|error, ...}
+  pub event_tx: Option<mpsc::UnboundedSender<Value>>,
+}
+
+fn emit(opts: &AskOptions, ev: Value) {
+  if let Some(tx) = &opts.event_tx {
+    let _ = tx.send(ev);
+  }
+}
+
+/// Petakan approve/deny generik ke decision opsi approval akun.
+/// Decision eksak dari opsi selalu menang.
+pub fn map_approval_decision(approval: &Value, decision: &str) -> String {
+  let d = decision.trim();
+  let options = approval
+    .get("options")
+    .and_then(|v| v.as_array())
+    .cloned()
+    .unwrap_or_default();
+  if options
+    .iter()
+    .any(|o| o.get("decision").and_then(|v| v.as_str()) == Some(d))
+  {
+    return d.to_string();
+  }
+  let want_approve = matches!(d.to_ascii_lowercase().as_str(), "approve" | "approved" | "allow" | "yes" | "true");
+  let want_deny = matches!(d.to_ascii_lowercase().as_str(), "deny" | "denied" | "reject" | "no" | "false" | "cancel");
+  if want_approve || want_deny {
+    let needles: &[&str] = if want_approve {
+      &["allow", "approve", "yes", "once", "confirm", "ok"]
+    } else {
+      &["deny", "reject", "no", "cancel", "decline"]
+    };
+    for o in &options {
+      let dec = o.get("decision").and_then(|v| v.as_str()).unwrap_or("");
+      let destructive = o.get("destructive").and_then(|v| v.as_bool()).unwrap_or(false);
+      if want_approve && destructive {
+        continue;
+      }
+      if needles.iter().any(|n| dec.to_ascii_lowercase().contains(n)) {
+        return dec.to_string();
+      }
+    }
+    if want_approve {
+      if let Some(o) = options
+        .iter()
+        .find(|o| !o.get("destructive").and_then(|v| v.as_bool()).unwrap_or(false))
+      {
+        if let Some(dec) = o.get("decision").and_then(|v| v.as_str()) {
+          return dec.to_string();
+        }
+      }
+    }
+  }
+  d.to_string()
+}
+
+/// Jawab approval tugas yang sedang menunggu lewat jalur sentinel
+/// yang sama dengan UI (SessionManager::resolve_direct_approval).
+pub async fn resolve_task_approval(
+  mgr: &Arc<SessionManager>,
+  app: &AppHandle,
+  request_id: &str,
+  decision: &str,
+) -> Result<Value, GatewayError> {
+  let (provider_id, uuid, msg_id, approval) = {
+    let reg = task_registry().lock().unwrap_or_else(|e| e.into_inner());
+    let rec = reg.get(request_id).ok_or_else(|| {
+      GatewayError::NotFound(format!("request id '{request_id}' not found"))
+    })?;
+    (
+      rec.provider_id.clone(),
+      rec.uuid.clone(),
+      rec.msg_id.clone(),
+      rec.approval.clone(),
+    )
+  };
+  let Some(msg_id) = msg_id else {
+    return Err(GatewayError::BadRequest(
+      "this task has no assistant message waiting for approval".to_string(),
+    ));
+  };
+  let mapped = approval
+    .as_ref()
+    .map(|a| map_approval_decision(a, decision))
+    .unwrap_or_else(|| decision.trim().to_string());
+  mgr.resolve_direct_approval(app, &provider_id, &uuid, &msg_id, &mapped)
+    .await
+    .map_err(GatewayError::Upstream)?;
+  update_task(request_id, |r| {
+    r.approval = None;
+    r.status = "running".to_string();
+  });
+  let ev = record_task_event(
+    request_id,
+    "approval_resolved",
+    json!({"decision": mapped}),
+  );
+  Ok(json!({"requestId": request_id, "decision": mapped, "event": ev}))
+}
+
 pub struct AskOutcome {
   pub model: String,
   pub content: String,
+  pub request_id: String,
+  pub session: Option<String>,
+  pub media: Vec<Value>,
 }
 
 /// Jalur bersama gateway HTTP dan tool MCP ask_account:
@@ -269,72 +815,234 @@ pub async fn ask_account(
   prompt: &str,
   timeout_secs: u64,
 ) -> Result<AskOutcome, GatewayError> {
+  ask_account_ex(mgr, app, model, prompt, timeout_secs, AskOptions::default()).await
+}
+
+/// Jalur bersama gateway HTTP dan tool MCP ask_account:
+/// petakan model -> akun, antre per akun, kirim direct message
+/// (dengan lampiran bila ada), poll snapshot sampai balasan
+/// assistant selesai. Event queued/running/tool/waiting_approval/
+/// done/error dicatat per request id dan diteruskan ke event_tx
+/// untuk streaming SSE. Sesi (diehao_session) memisahkan tugas di
+/// registry + penanda prompt; utas direct akun tetap satu per akun
+/// (batas protokol: tidak ada multi-utas per akun di Diehao).
+pub async fn ask_account_ex(
+  mgr: &Arc<SessionManager>,
+  app: &AppHandle,
+  model: &str,
+  prompt: &str,
+  timeout_secs: u64,
+  opts: AskOptions,
+) -> Result<AskOutcome, GatewayError> {
+  let request_id = opts
+    .request_id
+    .clone()
+    .filter(|r| !r.trim().is_empty())
+    .unwrap_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string());
+  let session = opts
+    .session
+    .clone()
+    .map(|s| s.trim().chars().take(128).collect::<String>())
+    .filter(|s| !s.is_empty());
+  register_task(&request_id, model.trim(), session.clone());
+  let fail = |opts: &AskOptions, e: GatewayError| -> GatewayError {
+    update_task(&request_id, |r| r.error = Some(e.message().to_string()));
+    let ev = record_task_event(&request_id, "error", json!({"error": e.message()}));
+    emit(opts, ev);
+    e
+  };
+
   let models = list_gateway_models(mgr).await;
-  let target = models
+  let target = match models
     .iter()
     .find(|m| m.model == model.trim().to_ascii_lowercase())
     .cloned()
-    .ok_or_else(|| {
-      GatewayError::NotFound(format!(
-        "model '{model}' tidak ada; lihat GET /v1/models"
+  {
+    Some(t) => t,
+    None => {
+      return Err(fail(
+        &opts,
+        GatewayError::NotFound(format!(
+          "model '{model}' not found; see GET /v1/models"
+        )),
       ))
-    })?;
+    }
+  };
+  update_task(&request_id, |r| {
+    r.model = target.model.clone();
+    r.provider_id = target.provider_id.clone();
+    r.uuid = target.uuid.clone();
+  });
   if !target.direct {
-    return Err(GatewayError::NotImplemented(format!(
-      "akun {} ({}) adalah situs kustom WebView dan belum punya jalur direct chat; \
-       login/kuota/proxy tetap dikelola Diehao, chat otomatis menyusul",
-      target.model, target.alias
-    )));
+    return Err(fail(
+      &opts,
+      GatewayError::NotImplemented(format!(
+        "account {} ({}) is a custom-site WebView account without a direct-chat path yet; sign-in/quota/proxy stay managed in Diehao-Arif",
+        target.model, target.alias
+      )),
+    ));
   }
-  if prompt.trim().is_empty() {
-    return Err(GatewayError::BadRequest("prompt kosong".to_string()));
+  if target.auth_state != "authenticated" {
+    return Err(fail(
+      &opts,
+      GatewayError::upstream("请先完成该账号的登录授权", &target.model),
+    ));
+  }
+  if prompt.trim().is_empty() && opts.attachments.is_empty() {
+    return Err(fail(&opts, GatewayError::BadRequest("empty prompt".to_string())));
   }
 
   // Satu tugas aktif per akun; akun lain tetap paralel.
   let lock = lock_for_account(&target.provider_id, &target.uuid);
   let _guard = lock.lock().await;
+  let ev = record_task_event(&request_id, "running", json!({"phase": "sending"}));
+  emit(&opts, ev);
 
-  let snap = mgr
-    .send_direct_message(app, &target.provider_id, &target.uuid, prompt, None)
+  let effective_prompt = match &session {
+    Some(sess) => format!("[Diehao session: {sess}]\n{prompt}"),
+    None => prompt.to_string(),
+  };
+  let attachments = if opts.attachments.is_empty() {
+    None
+  } else {
+    Some(opts.attachments.clone())
+  };
+  let snap = match mgr
+    .send_direct_message(app, &target.provider_id, &target.uuid, &effective_prompt, attachments)
     .await
-    .map_err(GatewayError::Upstream)?;
+  {
+    Ok(s) => s,
+    Err(e) => return Err(fail(&opts, GatewayError::upstream(&e, &target.model))),
+  };
 
-  // Id pesan assistant yang baru dibuat = pesan assistant terakhir
-  // di utas direct akun ini pada snapshot hasil kirim.
-  let assistant_id = find_last_assistant_id(&snap, &target).ok_or_else(|| {
-    GatewayError::Upstream("pesan terkirim tetapi balasan tidak terlacak".to_string())
-  })?;
+  let assistant_id = match find_last_assistant_id(&snap, &target) {
+    Some(id) => id,
+    None => {
+      return Err(fail(
+        &opts,
+        GatewayError::Upstream("message sent but the reply could not be tracked".to_string()),
+      ))
+    }
+  };
+  update_task(&request_id, |r| r.msg_id = Some(assistant_id.clone()));
 
-  let deadline = tokio::time::Instant::now()
-    + Duration::from_secs(timeout_secs.clamp(10, 900));
+  let timeout = timeout_secs.clamp(10, 900);
+  let mut deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+  let mut sent = String::new();
+  let mut last_stage: Option<String> = None;
+  let mut last_approval_id: Option<String> = None;
+  let mut approval_since: Option<tokio::time::Instant> = None;
   loop {
     let snap = mgr.get_snapshot().await;
     if let Some(msg) = find_message(&snap, &target, &assistant_id) {
+      // Delta teks untuk streaming.
+      let delta = text_delta(&sent, &msg.content);
+      if !delta.is_empty() {
+        sent = msg.content.clone();
+        emit(
+          &opts,
+          json!({"type": "delta", "requestId": request_id, "content": delta}),
+        );
+      }
+      let kind = status_kind(&msg.status, msg.stage_label.as_deref());
+      if kind == "waiting_approval" || msg.pending_approval.is_some() {
+        if approval_since.is_none() {
+          approval_since = Some(tokio::time::Instant::now());
+        }
+        if let Some(pa) = &msg.pending_approval {
+          if last_approval_id.as_deref() != Some(pa.approval_id.as_str()) {
+            last_approval_id = Some(pa.approval_id.clone());
+            let approval = json!({
+              "approvalId": pa.approval_id,
+              "provider": pa.provider,
+              "summary": pa.summary,
+              "displayHint": pa.display_hint,
+              "options": pa.options.iter().map(|o| json!({
+                "label": o.label, "decision": o.decision, "destructive": o.destructive,
+              })).collect::<Vec<_>>(),
+              "model": target.model,
+              "requestId": request_id,
+              "resolve": format!("POST /v1/tasks/{request_id}/approval {{\"decision\":\"approve\"|\"deny\"|<option decision>}}"),
+            });
+            update_task(&request_id, |r| r.approval = Some(approval.clone()));
+            let ev = record_task_event(
+              &request_id,
+              "waiting_approval",
+              json!({"approval": approval}),
+            );
+            emit(&opts, ev);
+          }
+        }
+        // Menunggu approval bukan timeout tugas: tenggat digeser,
+        // dibatasi total tunggu approval 30 menit.
+        if approval_since
+          .map(|t| t.elapsed() < Duration::from_secs(1800))
+          .unwrap_or(false)
+        {
+          deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+        }
+      } else {
+        approval_since = None;
+        if msg.stage_label != last_stage {
+          last_stage = msg.stage_label.clone();
+          if let Some(stage) = &msg.stage_label {
+            if !stage.trim().is_empty() {
+              let ev = record_task_event(
+                &request_id,
+                kind,
+                json!({"stage": stage}),
+              );
+              emit(&opts, ev);
+            }
+          }
+        }
+      }
       match msg.status {
         GroupReplyStatus::Done => {
+          let media = media_to_json(&msg.media);
+          update_task(&request_id, |r| {
+            r.content = Some(msg.content.clone());
+            r.media = media.clone();
+            r.approval = None;
+          });
+          let ev = record_task_event(
+            &request_id,
+            "done",
+            json!({"media": media, "contentLength": msg.content.len()}),
+          );
+          emit(&opts, ev);
           return Ok(AskOutcome {
             model: target.model.clone(),
             content: msg.content.clone(),
+            request_id: request_id.clone(),
+            session: session.clone(),
+            media,
           });
         }
         GroupReplyStatus::Error | GroupReplyStatus::NeedsAuth => {
-          return Err(GatewayError::Upstream(
-            msg.error
-              .clone()
-              .unwrap_or_else(|| "akun gagal membalas".to_string()),
+          return Err(fail(
+            &opts,
+            GatewayError::upstream(
+              msg.error
+                .as_deref()
+                .unwrap_or("account failed to reply"),
+              &target.model,
+            ),
           ));
         }
         _ => {}
       }
     }
     if tokio::time::Instant::now() >= deadline {
-      return Err(GatewayError::Timeout(format!(
-        "akun {} belum selesai dalam {} detik (mungkin menunggu approval di jendela Diehao)",
-        target.model,
-        timeout_secs.clamp(10, 900)
-      )));
+      return Err(fail(
+        &opts,
+        GatewayError::Timeout(format!(
+          "account {} did not finish within {} seconds; check GET /v1/tasks/{} (it may be waiting for approval)",
+          target.model, timeout, request_id
+        )),
+      ));
     }
-    tokio::time::sleep(Duration::from_millis(1000)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
   }
 }
 
@@ -511,6 +1219,22 @@ impl AccountGatewayRuntime {
   }
 }
 
+fn status_line_for(status: u16) -> &'static str {
+  match status {
+    200 => "200 OK",
+    202 => "202 Accepted",
+    400 => "400 Bad Request",
+    404 => "404 Not Found",
+    409 => "409 Conflict",
+    429 => "429 Too Many Requests",
+    503 => "503 Service Unavailable",
+    501 => "501 Not Implemented",
+    502 => "502 Bad Gateway",
+    504 => "504 Gateway Timeout",
+    _ => "500 Internal Server Error",
+  }
+}
+
 async fn handle_gateway_http(
   mut stream: TcpStream,
   mgr: Arc<SessionManager>,
@@ -536,10 +1260,34 @@ async fn handle_gateway_http(
   }
 
   let mut parts = req_line.split_whitespace();
-  let method = parts.next().unwrap_or("");
-  let path = parts.next().unwrap_or("").split('?').next().unwrap_or("");
+  let method = parts.next().unwrap_or("").to_string();
+  let path = parts
+    .next()
+    .unwrap_or("")
+    .split('?')
+    .next()
+    .unwrap_or("")
+    .to_string();
+  let header_session = headers
+    .get("x-diehao-session")
+    .cloned()
+    .filter(|v| !v.trim().is_empty());
+  let header_request_id = headers
+    .get("x-diehao-request-id")
+    .cloned()
+    .filter(|v| !v.trim().is_empty());
 
-  let (status, payload): (u16, Value) = match (method, path) {
+  // Streaming SSE ditangani terpisah karena menulis bertahap.
+  if method == "POST" && path == "/v1/chat/completions" {
+    if let Ok(req) = serde_json::from_slice::<Value>(&body) {
+      if req.get("stream").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return handle_chat_stream(&mut stream, &mgr, &app, &req, header_session, header_request_id)
+          .await;
+      }
+    }
+  }
+
+  let (status, payload): (u16, Value) = match (method.as_str(), path.as_str()) {
     ("GET", "/v1/models") => {
       let models = list_gateway_models(&mgr).await;
       (
@@ -551,57 +1299,120 @@ async fn handle_gateway_http(
       )
     }
     ("POST", "/v1/chat/completions") => {
-      match handle_chat_completions(&mgr, &app, &body).await {
-        Ok(v) => (200, v),
+      match handle_chat_completions(&mgr, &app, &body, header_session, header_request_id).await {
+        Ok(v) => v,
         Err(e) => (e.status_code(), e.to_openai_json()),
+      }
+    }
+    ("GET", "/v1/tasks") => (200, list_tasks_json()),
+    ("GET", p) if p.starts_with("/v1/tasks/") => {
+      let id = p.trim_start_matches("/v1/tasks/").trim_matches('/');
+      match task_status_json(id) {
+        Some(v) => (200, v),
+        None => (
+          404,
+          json!({"error": {"message": format!("request id '{id}' not found"), "type": "diehao_gateway_error", "code": 404}}),
+        ),
+      }
+    }
+    ("POST", p) if p.starts_with("/v1/tasks/") && p.ends_with("/approval") => {
+      let id = p
+        .trim_start_matches("/v1/tasks/")
+        .trim_end_matches("/approval")
+        .trim_matches('/');
+      let decision = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| {
+          v.get("decision")
+            .and_then(|d| d.as_str())
+            .map(|d| d.to_string())
+        })
+        .unwrap_or_default();
+      if decision.trim().is_empty() {
+        (
+          400,
+          json!({"error": {"message": "field decision is required (approve|deny|<option decision>)", "type": "diehao_gateway_error", "code": 400}}),
+        )
+      } else {
+        match resolve_task_approval(&mgr, &app, id, &decision).await {
+          Ok(v) => (200, v),
+          Err(e) => (e.status_code(), e.to_openai_json()),
+        }
       }
     }
     _ => (
       404,
-      json!({"error": {"message": format!("rute tidak ada: {method} {path}"), "type": "diehao_gateway_error", "code": 404}}),
+      json!({"error": {"message": format!("route not found: {method} {path}"), "type": "diehao_gateway_error", "code": 404}}),
     ),
   };
 
-  let status_line = match status {
-    200 => "200 OK",
-    400 => "400 Bad Request",
-    404 => "404 Not Found",
-    501 => "501 Not Implemented",
-    502 => "502 Bad Gateway",
-    504 => "504 Gateway Timeout",
-    _ => "500 Internal Server Error",
-  };
-  let _ = write_http_response(&mut stream, status_line, &payload.to_string()).await;
+  let _ = write_http_response(&mut stream, status_line_for(status), &payload.to_string()).await;
   Ok(())
 }
 
-async fn handle_chat_completions(
-  mgr: &Arc<SessionManager>,
-  app: &AppHandle,
-  body: &[u8],
-) -> Result<Value, GatewayError> {
-  let req: Value = serde_json::from_slice(body)
-    .map_err(|e| GatewayError::BadRequest(format!("JSON tidak valid: {e}")))?;
-  if req.get("stream").and_then(|v| v.as_bool()).unwrap_or(false) {
-    return Err(GatewayError::NotImplemented(
-      "streaming belum didukung gateway akun; kirim stream=false".to_string(),
-    ));
-  }
+struct ParsedChat {
+  model: String,
+  prompt: String,
+  timeout: u64,
+  attachments: Vec<DirectUploadAttachment>,
+  session: Option<String>,
+  request_id: Option<String>,
+  async_mode: bool,
+}
+
+fn parse_chat_request(
+  req: &Value,
+  header_session: Option<String>,
+  header_request_id: Option<String>,
+) -> Result<ParsedChat, GatewayError> {
   let model = req
     .get("model")
     .and_then(|v| v.as_str())
-    .ok_or_else(|| GatewayError::BadRequest("field model wajib".to_string()))?;
+    .ok_or_else(|| GatewayError::BadRequest("field model is required".to_string()))?
+    .to_string();
   let messages = req
     .get("messages")
     .and_then(|v| v.as_array())
-    .ok_or_else(|| GatewayError::BadRequest("field messages wajib array".to_string()))?;
-  let prompt = flatten_messages(messages)?;
-  let timeout = req
-    .get("diehao_timeout_secs")
-    .and_then(|v| v.as_u64())
-    .unwrap_or(DEFAULT_TIMEOUT_SECS);
-  let outcome = ask_account(mgr, app, model, &prompt, timeout).await?;
-  Ok(json!({
+    .ok_or_else(|| GatewayError::BadRequest("field messages must be an array".to_string()))?;
+  let attachments = parse_attachments(messages)?;
+  let prompt = match flatten_messages(messages) {
+    Ok(p) => p,
+    Err(e) => {
+      if attachments.is_empty() {
+        return Err(e);
+      }
+      "Please process the attached file(s).".to_string()
+    }
+  };
+  Ok(ParsedChat {
+    model,
+    prompt,
+    timeout: req
+      .get("diehao_timeout_secs")
+      .and_then(|v| v.as_u64())
+      .unwrap_or(DEFAULT_TIMEOUT_SECS),
+    attachments,
+    session: req
+      .get("diehao_session")
+      .and_then(|v| v.as_str())
+      .map(|s| s.to_string())
+      .filter(|s| !s.trim().is_empty())
+      .or(header_session),
+    request_id: req
+      .get("diehao_request_id")
+      .and_then(|v| v.as_str())
+      .map(|s| s.to_string())
+      .filter(|s| !s.trim().is_empty())
+      .or(header_request_id),
+    async_mode: req
+      .get("diehao_async")
+      .and_then(|v| v.as_bool())
+      .unwrap_or(false),
+  })
+}
+
+fn completion_json(outcome: &AskOutcome) -> Value {
+  json!({
     "id": format!("chatcmpl-diehao-{}", uuid::Uuid::new_v4().simple()),
     "object": "chat.completion",
     "created": now_unix_secs(),
@@ -612,7 +1423,172 @@ async fn handle_chat_completions(
       "finish_reason": "stop",
     }],
     "usage": { "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0 },
-  }))
+    "diehao": {
+      "requestId": outcome.request_id,
+      "session": outcome.session,
+      "media": outcome.media,
+      "taskUrl": format!("/v1/tasks/{}", outcome.request_id),
+    },
+  })
+}
+
+async fn handle_chat_completions(
+  mgr: &Arc<SessionManager>,
+  app: &AppHandle,
+  body: &[u8],
+  header_session: Option<String>,
+  header_request_id: Option<String>,
+) -> Result<(u16, Value), GatewayError> {
+  let req: Value = serde_json::from_slice(body)
+    .map_err(|e| GatewayError::BadRequest(format!("invalid JSON: {e}")))?;
+  let parsed = parse_chat_request(&req, header_session, header_request_id)?;
+  let request_id = parsed
+    .request_id
+    .clone()
+    .unwrap_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string());
+  let opts = AskOptions {
+    attachments: parsed.attachments.clone(),
+    session: parsed.session.clone(),
+    request_id: Some(request_id.clone()),
+    event_tx: None,
+  };
+  if parsed.async_mode {
+    // Tugas jalan di latar; pantau /v1/tasks/{id}, jawab approval
+    // lewat POST /v1/tasks/{id}/approval.
+    let mgr2 = Arc::clone(mgr);
+    let app2 = app.clone();
+    let model2 = parsed.model.clone();
+    let prompt2 = parsed.prompt.clone();
+    let timeout2 = parsed.timeout;
+    register_task(&request_id, &parsed.model, parsed.session.clone());
+    tauri::async_runtime::spawn(async move {
+      let _ = ask_account_ex(&mgr2, &app2, &model2, &prompt2, timeout2, opts).await;
+    });
+    return Ok((
+      202,
+      json!({
+        "requestId": request_id,
+        "status": "queued",
+        "model": parsed.model,
+        "session": parsed.session,
+        "taskUrl": format!("/v1/tasks/{request_id}"),
+        "approvalUrl": format!("/v1/tasks/{request_id}/approval"),
+      }),
+    ));
+  }
+  let outcome = ask_account_ex(mgr, app, &parsed.model, &parsed.prompt, parsed.timeout, opts).await?;
+  Ok((200, completion_json(&outcome)))
+}
+
+/// Chunk SSE OpenAI chat.completion.chunk.
+pub fn sse_chunk(id: &str, model: &str, delta: Value, finish: Option<&str>) -> String {
+  let payload = json!({
+    "id": id,
+    "object": "chat.completion.chunk",
+    "created": now_unix_secs(),
+    "model": model,
+    "choices": [{
+      "index": 0,
+      "delta": delta,
+      "finish_reason": finish,
+    }],
+  });
+  format!("data: {payload}\n\n")
+}
+
+async fn handle_chat_stream(
+  stream: &mut TcpStream,
+  mgr: &Arc<SessionManager>,
+  app: &AppHandle,
+  req: &Value,
+  header_session: Option<String>,
+  header_request_id: Option<String>,
+) -> Result<(), String> {
+  let parsed = match parse_chat_request(req, header_session, header_request_id) {
+    Ok(p) => p,
+    Err(e) => {
+      let _ = write_http_response(stream, status_line_for(e.status_code()), &e.to_openai_json().to_string()).await;
+      return Ok(());
+    }
+  };
+  let request_id = parsed
+    .request_id
+    .clone()
+    .unwrap_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string());
+  let chunk_id = format!("chatcmpl-diehao-{}", uuid::Uuid::new_v4().simple());
+  let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+  let opts = AskOptions {
+    attachments: parsed.attachments.clone(),
+    session: parsed.session.clone(),
+    request_id: Some(request_id.clone()),
+    event_tx: Some(tx),
+  };
+  let mgr2 = Arc::clone(mgr);
+  let app2 = app.clone();
+  let model2 = parsed.model.clone();
+  let prompt2 = parsed.prompt.clone();
+  let timeout2 = parsed.timeout;
+  let task = tauri::async_runtime::spawn(async move {
+    ask_account_ex(&mgr2, &app2, &model2, &prompt2, timeout2, opts).await
+  });
+
+  let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+  if stream.write_all(header.as_bytes()).await.is_err() {
+    return Ok(());
+  }
+  let _ = stream
+    .write_all(sse_chunk(&chunk_id, &parsed.model, json!({"role": "assistant", "content": ""}), None).as_bytes())
+    .await;
+  let _ = stream
+    .write_all(
+      format!(
+        "event: diehao\ndata: {}\n\n",
+        json!({"type": "queued", "requestId": request_id, "session": parsed.session, "taskUrl": format!("/v1/tasks/{request_id}")})
+      )
+      .as_bytes(),
+    )
+    .await;
+  let _ = stream.flush().await;
+
+  while let Some(ev) = rx.recv().await {
+    let ty = ev.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let out = if ty == "delta" {
+      let content = ev.get("content").and_then(|v| v.as_str()).unwrap_or("");
+      sse_chunk(&chunk_id, &parsed.model, json!({"content": content}), None)
+    } else {
+      format!("event: diehao\ndata: {ev}\n\n")
+    };
+    if stream.write_all(out.as_bytes()).await.is_err() {
+      break;
+    }
+    let _ = stream.flush().await;
+  }
+
+  match task.await {
+    Ok(Ok(outcome)) => {
+      let mut delta = json!({});
+      if !outcome.media.is_empty() {
+        delta = json!({"diehao_media": outcome.media});
+      }
+      let _ = stream
+        .write_all(sse_chunk(&chunk_id, &outcome.model, delta, Some("stop")).as_bytes())
+        .await;
+    }
+    Ok(Err(e)) => {
+      let _ = stream
+        .write_all(
+          format!("event: diehao\ndata: {}\n\n", json!({"type": "error", "requestId": request_id, "error": e.message()})).as_bytes(),
+        )
+        .await;
+      let _ = stream
+        .write_all(sse_chunk(&chunk_id, &parsed.model, json!({}), Some("stop")).as_bytes())
+        .await;
+    }
+    Err(_) => {}
+  }
+  let _ = stream.write_all(b"data: [DONE]\n\n").await;
+  let _ = stream.flush().await;
+  Ok(())
 }
 
 #[cfg(test)]
@@ -694,5 +1670,81 @@ mod tests {
     assert!(prompt.contains("[System]\njawab singkat"));
     assert!(prompt.ends_with("halo"));
     assert!(flatten_messages(&[]).is_err());
+  }
+
+  #[test]
+  fn parse_attachments_image_file_audio_and_rejects_url() {
+    let msgs = vec![json!({"role": "user", "content": [
+      {"type": "text", "text": "lihat ini"},
+      {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+      {"type": "file", "file": {"filename": "a.pdf", "file_data": "data:application/pdf;base64,JVBERi0="}},
+      {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "mp3"}},
+    ]})];
+    let atts = parse_attachments(&msgs).unwrap();
+    assert_eq!(atts.len(), 3);
+    assert_eq!(atts[0].mime_type, "image/png");
+    assert_eq!(atts[0].name, "image-1.png");
+    assert_eq!(atts[1].name, "a.pdf");
+    assert_eq!(atts[2].mime_type, "audio/mp3");
+    let bad = vec![json!({"role": "user", "content": [
+      {"type": "image_url", "image_url": {"url": "https://example.com/x.png"}}
+    ]})];
+    assert!(parse_attachments(&bad).is_err());
+  }
+
+  #[test]
+  fn delta_and_status_and_sse_chunk() {
+    assert_eq!(text_delta("hal", "halo"), "o");
+    assert_eq!(text_delta("halo", "halo"), "");
+    assert_eq!(text_delta("halo", "baru"), "baru");
+    assert_eq!(status_kind(&GroupReplyStatus::Queued, None), "queued");
+    assert_eq!(status_kind(&GroupReplyStatus::Streaming, Some("tool: bash")), "tool");
+    assert_eq!(status_kind(&GroupReplyStatus::WaitingApproval, None), "waiting_approval");
+    let chunk = sse_chunk("chatcmpl-x", "muse-1", json!({"content": "hi"}), None);
+    assert!(chunk.starts_with("data: {"));
+    assert!(chunk.contains("chat.completion.chunk"));
+    assert!(chunk.ends_with("\n\n"));
+  }
+
+  #[test]
+  fn task_registry_events_and_approval_mapping() {
+    register_task("req-test-1", "muse-1", Some("sesi-a".to_string()));
+    record_task_event("req-test-1", "running", json!({"phase": "sending"}));
+    let approval = json!({"options": [
+      {"label": "Allow once", "decision": "allow_once", "destructive": false},
+      {"label": "Deny", "decision": "deny", "destructive": false},
+      {"label": "Delete", "decision": "allow_delete", "destructive": true},
+    ]});
+    update_task("req-test-1", |r| r.approval = Some(approval.clone()));
+    record_task_event("req-test-1", "waiting_approval", json!({"approval": approval}));
+    let st = task_status_json("req-test-1").unwrap();
+    assert_eq!(st["status"], "waiting_approval");
+    assert_eq!(st["session"], "sesi-a");
+    assert!(st["events"].as_array().unwrap().len() >= 3);
+    assert_eq!(map_approval_decision(&approval, "approve"), "allow_once");
+    assert_eq!(map_approval_decision(&approval, "deny"), "deny");
+    assert_eq!(map_approval_decision(&approval, "allow_delete"), "allow_delete");
+  }
+
+  #[test]
+  fn upstream_chinese_errors_become_english_with_action() {
+    // Fixture live 9Router: 502 {"message":"请先完成该..."}
+    let (status, code, msg, action) =
+      translate_upstream_error("请先完成该 Muse 账号的登录授权", "muse-1");
+    assert_eq!(status, 409);
+    assert_eq!(code, "account_not_authenticated");
+    assert!(msg.contains("muse-1") && !contains_cjk(&msg));
+    assert!(action.unwrap().contains("Diehao-Arif"));
+    let (status, code, msg, _) = translate_upstream_error("额度已用尽", "muse-2");
+    assert_eq!((status, code), (429, "quota_exhausted"));
+    assert!(!contains_cjk(&msg));
+    let (status, code, msg, _) = translate_upstream_error("某种未知错误发生了", "muse-1");
+    assert_eq!((status, code), (502, "upstream_error"));
+    assert!(!contains_cjk(&msg));
+    let err = GatewayError::upstream("请先完成该 Muse 账号的登录授权", "muse-1");
+    let j = err.to_openai_json();
+    assert_eq!(j["error"]["code"], "account_not_authenticated");
+    assert_eq!(j["error"]["diehao"]["httpStatus"], 409);
+    assert!(!contains_cjk(&j.to_string()));
   }
 }
