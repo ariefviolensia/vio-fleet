@@ -563,6 +563,7 @@ impl LocalMcpServerRuntime {
   pub async fn sync_with_config(
     self: &Arc<Self>,
     mgr: Arc<SessionManager>,
+    app: tauri::AppHandle,
     mut next_cfg: LocalMcpServerConfig,
   ) {
     let _guard = self.lifecycle_lock.lock().await;
@@ -611,9 +612,10 @@ impl LocalMcpServerRuntime {
             match accepted {
               Ok((stream, _)) => {
                 let mgr_conn = Arc::clone(&mgr);
+                let app_conn = app.clone();
                 let tok = expected_token.clone();
                 tauri::async_runtime::spawn(async move {
-                  let _ = handle_local_mcp_http(stream, mgr_conn, &tok).await;
+                  let _ = handle_local_mcp_http(stream, mgr_conn, app_conn, &tok).await;
                 });
               }
               Err(err) => {
@@ -632,7 +634,7 @@ impl LocalMcpServerRuntime {
   }
 }
 
-async fn write_http_response(
+pub(crate) async fn write_http_response(
   stream: &mut TcpStream,
   status: &str,
   body: &str,
@@ -647,7 +649,7 @@ async fn write_http_response(
   stream.flush().await
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<String, String>, Vec<u8>), String> {
+pub(crate) async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<String, String>, Vec<u8>), String> {
   let mut buf = Vec::with_capacity(4096);
   let mut tmp = [0u8; 2048];
   let header_end = loop {
@@ -752,9 +754,118 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
   Ok((req_line, headers, body))
 }
 
+
+// Fork Arif: tool akun di server MCP lokal, sejajar desktop tool.
+// Tidak digerbangi saklar computer-use: ini jalur tanya akun,
+// bukan kendali PC. Token Bearer server tetap wajib.
+pub fn account_tools_to_mcp_list() -> Vec<Value> {
+  vec![
+    json!({
+      "name": "ask_account",
+      "description": "Tanya satu akun Diehao berdasarkan nama model gateway (muse-1, muse-2, gemini-1, m365-1, dst). Hanya provider native (Muse/Hark/Cue/Dot/Doubao) yang bisa menjawab; akun situs kustom mengembalikan error jujur.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "model": { "type": "string", "description": "Nama model akun, contoh muse-1" },
+          "prompt": { "type": "string", "description": "Pertanyaan/perintah untuk akun" },
+          "timeout_secs": { "type": "integer", "description": "Batas tunggu detik, default 300" }
+        },
+        "required": ["model", "prompt"]
+      }
+    }),
+    json!({
+      "name": "list_accounts",
+      "description": "Daftar akun Diehao sebagai model gateway beserta provider, alias, status login, dan kuota. Tanpa cookie/token.",
+      "inputSchema": { "type": "object", "properties": {} }
+    }),
+    json!({
+      "name": "quota_status",
+      "description": "Status kuota semua akun (atau satu model bila argumen model diisi).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "model": { "type": "string", "description": "Opsional: nama model akun" }
+        }
+      }
+    }),
+  ]
+}
+
+async fn call_account_tool(
+  mgr: &Arc<SessionManager>,
+  app: &tauri::AppHandle,
+  tool_name: &str,
+  tool_args: &Value,
+) -> Result<String, String> {
+  match tool_name {
+    "list_accounts" => {
+      let models = crate::account_gateway::list_gateway_models(mgr).await;
+      let rows: Vec<Value> = models
+        .iter()
+        .map(|m| {
+          json!({
+            "model": m.model,
+            "provider": m.provider_id,
+            "alias": m.alias,
+            "authState": m.auth_state,
+            "quotaText": m.quota_text,
+            "quotaPercent": m.quota_percent,
+            "directChat": m.direct,
+          })
+        })
+        .collect();
+      Ok(json!({ "accounts": rows }).to_string())
+    }
+    "quota_status" => {
+      let filter = tool_args
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase());
+      let models = crate::account_gateway::list_gateway_models(mgr).await;
+      let rows: Vec<Value> = models
+        .iter()
+        .filter(|m| filter.as_deref().is_none_or(|f| f == m.model.as_str()))
+        .map(|m| {
+          json!({
+            "model": m.model,
+            "alias": m.alias,
+            "authState": m.auth_state,
+            "quotaText": m.quota_text,
+            "quotaPercent": m.quota_percent,
+          })
+        })
+        .collect();
+      if rows.is_empty() {
+        return Err("model tidak ditemukan; pakai list_accounts".to_string());
+      }
+      Ok(json!({ "quota": rows }).to_string())
+    }
+    "ask_account" => {
+      let model = tool_args
+        .get("model")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "argumen model wajib".to_string())?;
+      let prompt = tool_args
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "argumen prompt wajib".to_string())?;
+      let timeout = tool_args
+        .get("timeout_secs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(crate::account_gateway::DEFAULT_TIMEOUT_SECS);
+      let outcome = crate::account_gateway::ask_account(mgr, app, model, prompt, timeout)
+        .await
+        .map_err(|e| e.message().to_string())?;
+      Ok(outcome.content)
+    }
+    other => Err(format!("tool akun tidak dikenal: {other}")),
+  }
+}
+
 async fn handle_local_mcp_http(
   mut stream: TcpStream,
   mgr: Arc<SessionManager>,
+  app: tauri::AppHandle,
   expected_token: &str,
 ) -> Result<(), String> {
   let (req_line, headers, body) = read_http_request(&mut stream).await?;
@@ -809,14 +920,33 @@ async fn handle_local_mcp_http(
         "serverInfo": { "name": "diehao-desktop", "version": env!("CARGO_PKG_VERSION") }
       }
     }),
-    "tools/list" => json!({
-      "jsonrpc": "2.0",
-      "id": id,
-      "result": { "tools": desktop_tools_to_mcp_list() }
-    }),
+    "tools/list" => {
+      let mut tools = desktop_tools_to_mcp_list();
+      tools.extend(account_tools_to_mcp_list());
+      json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": { "tools": tools }
+      })
+    }
     "tools/call" => {
       let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
       let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+      if matches!(tool_name, "ask_account" | "list_accounts" | "quota_status") {
+        // Fork Arif: tool akun tidak digerbangi computer-use.
+        match call_account_tool(&mgr, &app, tool_name, &tool_args).await {
+          Ok(text) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "content": [{ "type": "text", "text": text }], "isError": false }
+          }),
+          Err(err) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "content": [{ "type": "text", "text": err }], "isError": true }
+          }),
+        }
+      } else {
       let cu_settings = mgr.get_computer_use_settings().await;
       if !cu_settings.enabled {
         json!({
@@ -867,6 +997,7 @@ async fn handle_local_mcp_http(
             }
           }),
         }
+      }
       }
     }
     other => json!({

@@ -517,6 +517,45 @@ pub struct LocalMcpStatus {
   pub last_error: Option<String>,
 }
 
+// Fork Arif: gateway keluar per akun (model muse-1..N dll).
+pub fn default_account_gateway_port() -> u16 {
+  19733
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountGatewayConfig {
+  #[serde(default = "default_true")]
+  pub enabled: bool,
+  #[serde(default = "default_account_gateway_port")]
+  pub port: u16,
+  #[serde(default)]
+  pub token: String,
+}
+
+impl Default for AccountGatewayConfig {
+  fn default() -> Self {
+    Self {
+      enabled: true,
+      port: default_account_gateway_port(),
+      token: String::new(),
+    }
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountGatewayStatus {
+  pub supported: bool,
+  pub enabled: bool,
+  pub running: bool,
+  pub port: u16,
+  pub token: String,
+  pub endpoint: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpDiscoveredToolInfo {
@@ -586,6 +625,8 @@ pub struct AppSettings {
   pub mcp_servers: Vec<McpServerConfig>,
   #[serde(default)]
   pub local_mcp: LocalMcpServerConfig,
+  #[serde(default)]
+  pub account_gateway: AccountGatewayConfig,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub provider_order: Vec<String>,
 }
@@ -618,6 +659,7 @@ impl Default for AppSettings {
       im_channels: Vec::new(),
       mcp_servers: Vec::new(),
       local_mcp: LocalMcpServerConfig::default(),
+      account_gateway: AccountGatewayConfig::default(),
       provider_order: Vec::new(),
     }
   }
@@ -2059,6 +2101,20 @@ fn migrate_from_value(root: Value) -> Result<(AccountsStoreFile, bool), String> 
         }
         parsed_lm.token = parsed_lm.token.trim().to_string();
         settings.local_mcp = parsed_lm;
+      }
+    }
+    if let Some(gw_val) = settings_obj
+      .get("accountGateway")
+      .or_else(|| settings_obj.get("account_gateway"))
+    {
+      if let Ok(mut parsed_gw) =
+        serde_json::from_value::<AccountGatewayConfig>(gw_val.clone())
+      {
+        if parsed_gw.port < 1024 {
+          parsed_gw.port = default_account_gateway_port();
+        }
+        parsed_gw.token = parsed_gw.token.trim().to_string();
+        settings.account_gateway = parsed_gw;
       }
     }
     if let Some(im_arr) = settings_obj

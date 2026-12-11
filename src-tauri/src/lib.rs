@@ -1,4 +1,6 @@
 #[cfg(desktop)]
+mod account_gateway;
+#[cfg(desktop)]
 mod browser_bridge;
 mod desktop_tools;
 mod group_orchestrator;
@@ -34,7 +36,7 @@ use site_adapters::SiteAdaptersSnapshot;
 use storage::{
   AccountKey, BrowserBridgeStatus, ComputerUseSettings, ExternalAgentKind, GroupMemberRole,
   GroupSharedSkill, GroupWorkflowMode, ImChannelConfig, ImChannelRuntimeStatus,
-  ImWechatQrPollResult, ImWechatQrStartResult, LocalMcpStatus, McpServerConfig, McpToolTestResult,
+  ImWechatQrPollResult, ImWechatQrStartResult, AccountGatewayStatus, LocalMcpStatus, McpServerConfig, McpToolTestResult,
   SubscriptionNode,
 };
 use sync_bundle::{
@@ -1613,6 +1615,60 @@ async fn update_local_mcp_server(
   }
 }
 
+
+#[tauri::command]
+async fn get_account_gateway_status(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<AccountGatewayStatus, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以查看账号网关状态".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    Ok(mgr.get_account_gateway_status())
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = mgr;
+    Ok(AccountGatewayStatus {
+      supported: false,
+      enabled: false,
+      running: false,
+      port: storage::default_account_gateway_port(),
+      token: String::new(),
+      endpoint: String::new(),
+      last_error: None,
+    })
+  }
+}
+
+#[tauri::command]
+async fn update_account_gateway_server(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  enabled: bool,
+  port: u16,
+  regenerate_token: Option<bool>,
+) -> Result<AccountGatewayStatus, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以配置账号网关".to_string());
+  }
+  #[cfg(desktop)]
+  {
+    let (_snap, status) = mgr
+      .update_account_gateway_server(&app, enabled, port, regenerate_token.unwrap_or(false))
+      .await?;
+    Ok(status)
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (app, mgr, enabled, port, regenerate_token);
+    Err("账号网关仅支持桌面端".to_string())
+  }
+}
+
 #[tauri::command]
 async fn upsert_mcp_server(
   app: AppHandle,
@@ -3167,6 +3223,8 @@ pub fn run() {
       resolve_desktop_approval,
       get_local_mcp_status,
       update_local_mcp_server,
+      get_account_gateway_status,
+      update_account_gateway_server,
       upsert_mcp_server,
       delete_mcp_server,
       test_mcp_server,

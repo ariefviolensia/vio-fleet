@@ -5987,6 +5987,8 @@ pub struct SessionManager {
   #[cfg(desktop)]
   local_mcp: Arc<crate::mcp_bridge::LocalMcpServerRuntime>,
   #[cfg(desktop)]
+  account_gateway: Arc<crate::account_gateway::AccountGatewayRuntime>,
+  #[cfg(desktop)]
   im_channels: Arc<crate::im_channel::ImChannelRuntime>,
   self_hosted_rt: Arc<crate::self_hosted_sync::SelfHostedRealtimeRuntime>,
   inner: Mutex<InnerState>,
@@ -6038,6 +6040,10 @@ impl SessionManager {
     let local_mcp =
       crate::mcp_bridge::LocalMcpServerRuntime::new(loaded.store.settings.local_mcp.clone());
     #[cfg(desktop)]
+    let account_gateway = crate::account_gateway::AccountGatewayRuntime::new(
+      loaded.store.settings.account_gateway.clone(),
+    );
+    #[cfg(desktop)]
     let im_channels = crate::im_channel::ImChannelRuntime::new();
     let self_hosted_rt = crate::self_hosted_sync::SelfHostedRealtimeRuntime::new();
 
@@ -6086,6 +6092,8 @@ impl SessionManager {
       browser_bridge,
       #[cfg(desktop)]
       local_mcp,
+      #[cfg(desktop)]
+      account_gateway,
       #[cfg(desktop)]
       im_channels,
       self_hosted_rt,
@@ -7265,7 +7273,26 @@ impl SessionManager {
         if local_mcp_cfg.enabled {
           self
             .local_mcp
-            .sync_with_config(Arc::clone(self), local_mcp_cfg)
+            .sync_with_config(Arc::clone(self), app.clone(), local_mcp_cfg)
+            .await;
+        }
+      }
+      {
+        // Fork Arif: gateway akun menyala saat startup; token
+        // dibangkitkan sekali lalu disimpan ke store.
+        let gateway_cfg = {
+          let mut locked = self.inner.lock().await;
+          if locked.store.settings.account_gateway.token.trim().is_empty() {
+            locked.store.settings.account_gateway.token =
+              crate::browser_bridge::generate_bridge_token();
+            let _ = save_store_atomic(&locked.store_path, &locked.store);
+          }
+          locked.store.settings.account_gateway.clone()
+        };
+        if gateway_cfg.enabled {
+          self
+            .account_gateway
+            .sync_with_config(Arc::clone(self), app.clone(), gateway_cfg)
             .await;
         }
       }
@@ -27553,9 +27580,47 @@ impl SessionManager {
     self.emit_snapshot(app, &snap);
     self
       .local_mcp
-      .sync_with_config(Arc::clone(self), next_cfg)
+      .sync_with_config(Arc::clone(self), app.clone(), next_cfg)
       .await;
     Ok((snap, self.local_mcp.status()))
+  }
+
+  #[cfg(desktop)]
+  pub fn get_account_gateway_status(&self) -> crate::storage::AccountGatewayStatus {
+    self.account_gateway.status()
+  }
+
+  #[cfg(desktop)]
+  pub async fn update_account_gateway_server(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    enabled: bool,
+    port: u16,
+    regenerate_token: bool,
+  ) -> Result<(ManagerSnapshot, crate::storage::AccountGatewayStatus), String> {
+    if port < 1024 {
+      return Err("端口号须在 1024 ~ 65535 之间".to_string());
+    }
+    let (next_cfg, snap) = {
+      let mut locked = self.inner.lock().await;
+      let mut cfg = locked.store.settings.account_gateway.clone();
+      cfg.enabled = enabled;
+      cfg.port = port;
+      if regenerate_token || cfg.token.trim().is_empty() {
+        cfg.token = crate::browser_bridge::generate_bridge_token();
+      }
+      locked.store.settings.account_gateway = cfg.clone();
+      save_store_atomic(&locked.store_path, &locked.store)?;
+      self.mark_store_dirty();
+      let snap = Self::snapshot_from_locked(&locked);
+      (cfg, snap)
+    };
+    self.emit_snapshot(app, &snap);
+    self
+      .account_gateway
+      .sync_with_config(Arc::clone(self), app.clone(), next_cfg)
+      .await;
+    Ok((snap, self.account_gateway.status()))
   }
 
   #[cfg(desktop)]
