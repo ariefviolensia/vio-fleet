@@ -27744,6 +27744,81 @@ impl SessionManager {
     Ok(self.get_router_inject_status().await)
   }
 
+  // Fork Arif: Connect proxy dari menu Proxy API. Proxy terpilih
+  // disimpan ke pool "ProxyScrape" dan diterapkan ke akun aktif
+  // (bila ada) sebagai proxy khusus akun, relay dimatikan.
+  pub async fn connect_proxy_api_entry(
+    &self,
+    raw_proxy_url: &str,
+  ) -> Result<serde_json::Value, String> {
+    let parsed = platform::parse_account_proxy(raw_proxy_url)?
+      .ok_or_else(|| "alamat proxy kosong".to_string())?;
+    let proxy_url = platform::format_account_proxy(&parsed);
+    let exit = platform::probe_proxy_exit_ip(&proxy_url).await;
+    let mut locked = self.inner.lock().await;
+    // Upsert pool ProxyScrape.
+    if let Some(pool) = locked
+      .store
+      .proxy_pools
+      .iter_mut()
+      .find(|pl| pl.name == "ProxyScrape")
+    {
+      if !pool.proxies.iter().any(|x| x == &proxy_url) {
+        pool.proxies.push(proxy_url.clone());
+      }
+      pool.updated_at_ms = now_ms();
+    } else {
+      locked.store.proxy_pools.push(ProxyPool {
+        id: uuid::Uuid::new_v4().hyphenated().to_string(),
+        name: "ProxyScrape".to_string(),
+        proxies: vec![proxy_url.clone()],
+        timezone: None,
+        subscription_url: None,
+        node_filter: None,
+        subscription_nodes: Vec::new(),
+        subscription_updated_at_ms: None,
+        bypass_tun: true,
+        dynamic_rotating: false,
+        updated_at_ms: now_ms(),
+      });
+    }
+    // Terapkan ke akun aktif.
+    let active_key = locked
+      .active_slot
+      .as_ref()
+      .map(|slot| slot.account_key.clone());
+    let mut applied_to: Option<String> = None;
+    if let Some(key) = active_key {
+      if let Some(acc) = locked
+        .store
+        .accounts
+        .iter_mut()
+        .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+      {
+        acc.proxy_url = Some(proxy_url.clone());
+        acc.proxy_pool_id = None;
+        acc.proxy_pool_node_id = None;
+        acc.proxy_via_relay = false;
+        applied_to = Some(format!("{} ({})", acc.alias, key.provider_id.as_str()));
+      }
+    }
+    save_store_atomic(&locked.store_path, &locked.store)?;
+    self.mark_store_dirty();
+    crate::protocol_client::evict_protocol_http_client(Some(&parsed));
+    Ok(serde_json::json!({
+      "proxyUrl": proxy_url,
+      "poolName": "ProxyScrape",
+      "appliedTo": applied_to,
+      "exitIp": exit.as_ref().map(|(ip, _)| ip.clone()),
+      "exitLocation": exit.and_then(|(_, loc)| loc),
+      "message": if applied_to.is_some() {
+        "Proxy tersambung ke akun aktif dan disimpan ke pool ProxyScrape. Muat ulang akun agar sesi memakai proxy baru."
+      } else {
+        "Proxy disimpan ke pool ProxyScrape. Belum ada akun aktif, pilih proxy ini saat tambah/edit akun."
+      }
+    }))
+  }
+
   #[cfg(desktop)]
   pub async fn upsert_mcp_server(
     self: &Arc<Self>,

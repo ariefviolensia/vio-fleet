@@ -69,6 +69,10 @@ import type {
   PickedLocalAttachment,
   ProviderId,
   ProviderInfo,
+  ProxyApiConnectResult,
+  ProxyApiEntry,
+  ProxyApiListResult,
+  ProxyApiTestResult,
   ProxyPool,
   ProxyTestResult,
   QuotaDetail,
@@ -239,6 +243,14 @@ type ModalMode =
       relaySaving?: boolean;
       relayError?: string;
       relaySavedMsg?: string;
+      proxyApiUrlDraft?: string;
+      proxyApiCountryDraft?: string;
+      proxyApiEntries?: ProxyApiEntry[];
+      proxyApiTests?: Record<string, ProxyApiTestResult>;
+      proxyApiBusy?: string;
+      proxyApiError?: string;
+      proxyApiMsg?: string;
+      proxyApiFetchedAt?: number;
     }
   | {
       kind: "group";
@@ -7864,6 +7876,33 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               `
               : ""
           }
+
+          <div class="relay-proxy-card">
+            <div class="relay-proxy-head">
+              <span class="relay-proxy-title-row"><strong>Proxy API (ProxyScrape)</strong></span>
+              <span class="modal-desc">${(ppModal.proxyApiEntries ?? []).length} proxy${ppModal.proxyApiFetchedAt ? ` · diambil ${new Date(ppModal.proxyApiFetchedAt).toLocaleTimeString()}` : ""}</span>
+            </div>
+            <div class="modal-desc" style="color:var(--warn,#e0a800)">Peringatan: proxy gratis pihak ketiga bisa mengintip lalu lintas. Hanya dipakai bila kamu klik Connect, jangan untuk akun sensitif tanpa sadar risiko.</div>
+            <div class="sync-inline-row">
+              <input id="proxy-api-url-input" class="modal-input" maxlength="2048" value="${escapeHtml(ppModal.proxyApiUrlDraft ?? "")}" autocomplete="off" spellcheck="false" ${ppModal.proxyApiBusy ? "disabled" : ""} />
+              <input id="proxy-api-country-input" class="modal-input" maxlength="8" style="max-width:90px" placeholder="sg" value="${escapeHtml(ppModal.proxyApiCountryDraft ?? "sg")}" autocomplete="off" spellcheck="false" ${ppModal.proxyApiBusy ? "disabled" : ""} />
+              <button id="proxy-api-fetch-btn" class="btn mini-test-btn" type="button" ${ppModal.proxyApiBusy ? "disabled" : ""}>${ppModal.proxyApiBusy === "fetch" ? "Mengambil..." : "Ambil daftar"}</button>
+              <button id="proxy-api-testall-btn" class="btn mini-test-btn" type="button" ${ppModal.proxyApiBusy || !(ppModal.proxyApiEntries ?? []).length ? "disabled" : ""}>${ppModal.proxyApiBusy === "testall" ? "Mengetes..." : "Tes 20 pertama"}</button>
+            </div>
+            ${ppModal.proxyApiError ? `<div class="update-error-box" role="alert">${escapeHtml(ppModal.proxyApiError)}</div>` : ""}
+            ${ppModal.proxyApiMsg ? `<div class="relay-proxy-status">${escapeHtml(ppModal.proxyApiMsg)}</div>` : ""}
+            <div style="max-height:240px;overflow:auto">
+              ${(ppModal.proxyApiEntries ?? []).slice(0, 100).map((e) => {
+                const tr = ppModal.proxyApiTests?.[e.url];
+                const status = tr ? (tr.ok ? `hidup ${tr.latencyMs}ms${tr.exitIp ? ` · keluar ${tr.exitIp}${tr.exitLocation ? ` (${tr.exitLocation})` : ""}` : ""}` : `mati: ${tr.message}`) : "belum dites";
+                return `<div class="sync-inline-row" style="align-items:center">
+                  <span style="flex:1;font-family:monospace">${escapeHtml(e.protocol)}://${escapeHtml(e.ip)}:${e.port} · ${escapeHtml(e.country)} · ${escapeHtml(status)}</span>
+                  <button class="btn mini-test-btn" data-proxy-api-test="${escapeHtml(e.url)}" type="button" ${ppModal.proxyApiBusy ? "disabled" : ""}>Tes</button>
+                  <button class="btn mini-test-btn" data-proxy-api-connect="${escapeHtml(e.url)}" type="button" ${ppModal.proxyApiBusy ? "disabled" : ""}>Connect</button>
+                </div>`;
+              }).join("")}
+            </div>
+          </div>
           <div class="pool-tabs-row">
             ${pools
               .map((p) => {
@@ -16071,6 +16110,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       relayManualUrlDraft: relayCfg?.manualUrl ?? "",
       relayBypassTunDraft: relayCfg?.bypassTun ?? true,
       relayEnableIpv6Draft: Boolean(relayCfg?.enableIpv6),
+      proxyApiUrlDraft:
+        "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&proxy_format=protocolipport&format=text&country=sg",
+      proxyApiCountryDraft: "sg",
+      proxyApiEntries: [],
+      proxyApiTests: {},
     });
   };
 
@@ -16078,6 +16122,77 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#settings-open-proxy-pool-btn")?.addEventListener("click", openProxyPoolModal);
 
   if (modal.kind === "proxy-pool") {
+    // Fork Arif: menu Proxy API (ProxyScrape).
+    document.querySelector<HTMLInputElement>("#proxy-api-url-input")?.addEventListener("input", (ev) => {
+      if (modal.kind !== "proxy-pool") return;
+      modal.proxyApiUrlDraft = (ev.currentTarget as HTMLInputElement).value;
+    });
+    document.querySelector<HTMLInputElement>("#proxy-api-country-input")?.addEventListener("input", (ev) => {
+      if (modal.kind !== "proxy-pool") return;
+      modal.proxyApiCountryDraft = (ev.currentTarget as HTMLInputElement).value;
+    });
+    document.querySelector("#proxy-api-fetch-btn")?.addEventListener("click", async () => {
+      if (modal.kind !== "proxy-pool" || modal.proxyApiBusy) return;
+      modal.proxyApiBusy = "fetch"; modal.proxyApiError = undefined; modal.proxyApiMsg = undefined; render();
+      try {
+        const res = await invoke<ProxyApiListResult>("fetch_proxy_api_list", {
+          apiUrl: modal.proxyApiUrlDraft ?? "",
+          country: modal.proxyApiCountryDraft ?? "sg",
+        });
+        if (modal.kind !== "proxy-pool") return;
+        modal.proxyApiEntries = res.entries;
+        modal.proxyApiTests = {};
+        modal.proxyApiFetchedAt = res.fetchedAtMs;
+        modal.proxyApiMsg = `${res.entries.length} proxy diambil. Klik Tes atau Tes 20 pertama, lalu Connect pada yang hidup.`;
+      } catch (err) {
+        if (modal.kind === "proxy-pool") modal.proxyApiError = String(err);
+      } finally {
+        if (modal.kind === "proxy-pool") { modal.proxyApiBusy = undefined; render(); }
+      }
+    });
+    const runProxyApiTests = async (urls: string[], busy: string) => {
+      if (modal.kind !== "proxy-pool" || modal.proxyApiBusy || !urls.length) return;
+      modal.proxyApiBusy = busy; modal.proxyApiError = undefined; render();
+      try {
+        const results = await invoke<ProxyApiTestResult[]>("test_proxy_api_entries", { proxyUrls: urls });
+        if (modal.kind !== "proxy-pool") return;
+        modal.proxyApiTests = { ...(modal.proxyApiTests ?? {}) };
+        for (const r of results) modal.proxyApiTests[r.url] = r;
+        const alive = results.filter((r) => r.ok).length;
+        modal.proxyApiMsg = `Tes selesai: ${alive}/${results.length} hidup.`;
+      } catch (err) {
+        if (modal.kind === "proxy-pool") modal.proxyApiError = String(err);
+      } finally {
+        if (modal.kind === "proxy-pool") { modal.proxyApiBusy = undefined; render(); }
+      }
+    };
+    document.querySelector("#proxy-api-testall-btn")?.addEventListener("click", () => {
+      if (modal.kind !== "proxy-pool") return;
+      void runProxyApiTests((modal.proxyApiEntries ?? []).slice(0, 20).map((e) => e.url), "testall");
+    });
+    document.querySelectorAll("[data-proxy-api-test]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const url = (el as HTMLElement).dataset.proxyApiTest ?? "";
+        void runProxyApiTests([url], "test");
+      });
+    });
+    document.querySelectorAll("[data-proxy-api-connect]").forEach((el) => {
+      el.addEventListener("click", async () => {
+        if (modal.kind !== "proxy-pool" || modal.proxyApiBusy) return;
+        const url = (el as HTMLElement).dataset.proxyApiConnect ?? "";
+        modal.proxyApiBusy = "connect"; modal.proxyApiError = undefined; modal.proxyApiMsg = undefined; render();
+        try {
+          const res = await invoke<ProxyApiConnectResult>("connect_proxy_api_entry", { proxyUrl: url });
+          if (modal.kind !== "proxy-pool") return;
+          modal.proxyApiMsg = `${res.message}${res.appliedTo ? ` Akun: ${res.appliedTo}.` : ""}${res.exitIp ? ` IP keluar terverifikasi: ${res.exitIp}${res.exitLocation ? ` (${res.exitLocation})` : ""}.` : " IP keluar belum terverifikasi."}`;
+          snapshot = await invoke<ManagerSnapshot>("get_manager_state");
+        } catch (err) {
+          if (modal.kind === "proxy-pool") modal.proxyApiError = String(err);
+        } finally {
+          if (modal.kind === "proxy-pool") { modal.proxyApiBusy = undefined; render(); }
+        }
+      });
+    });
     document.querySelector<HTMLInputElement>("#relay-enabled-checkbox")?.addEventListener("change", (ev) => {
       if (modal.kind !== "proxy-pool" || modal.relaySaving) return;
       modal.relayEnabledDraft = (ev.currentTarget as HTMLInputElement).checked;

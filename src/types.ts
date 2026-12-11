@@ -274,6 +274,36 @@ export interface RouterActionResult {
   status: RouterInjectStatus;
 }
 
+// Fork Arif: menu Proxy API (ProxyScrape).
+export interface ProxyApiEntry {
+  protocol: string;
+  ip: string;
+  port: number;
+  country: string;
+  url: string;
+}
+export interface ProxyApiListResult {
+  entries: ProxyApiEntry[];
+  fetchedAtMs: number;
+  sourceUrl: string;
+}
+export interface ProxyApiTestResult {
+  url: string;
+  ok: boolean;
+  latencyMs: number;
+  exitIp?: string | null;
+  exitLocation?: string | null;
+  message: string;
+}
+export interface ProxyApiConnectResult {
+  proxyUrl: string;
+  poolName: string;
+  appliedTo?: string | null;
+  exitIp?: string | null;
+  exitLocation?: string | null;
+  message: string;
+}
+
 export interface McpDiscoveredToolInfo {
   name: string;
   description: string;

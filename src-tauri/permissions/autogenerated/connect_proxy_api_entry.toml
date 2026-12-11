@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-proxy-api-entry"
+description = "Enables the connect_proxy_api_entry command without any pre-configured scope."
+commands.allow = ["connect_proxy_api_entry"]
+
+[[permission]]
+identifier = "deny-connect-proxy-api-entry"
+description = "Denies the connect_proxy_api_entry command without any pre-configured scope."
+commands.deny = ["connect_proxy_api_entry"]

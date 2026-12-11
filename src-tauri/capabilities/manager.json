@@ -167,6 +167,9 @@
     "allow-get-router-inject-status",
     "allow-inject-9router",
     "allow-patch-9router",
-    "allow-set-auto-inject-9router"
+    "allow-set-auto-inject-9router",
+    "allow-fetch-proxy-api-list",
+    "allow-test-proxy-api-entries",
+    "allow-connect-proxy-api-entry"
   ]
 }

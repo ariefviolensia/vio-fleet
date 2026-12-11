@@ -13,6 +13,7 @@ mod im_channel;
 mod mcp_bridge;
 mod note_agent;
 mod platform;
+mod proxy_api;
 mod protocol_client;
 mod protocol_cue;
 mod protocol_dot;
@@ -1751,6 +1752,44 @@ async fn set_auto_inject_9router(
   }
 }
 
+// Fork Arif: menu Proxy API (ProxyScrape).
+#[tauri::command]
+async fn fetch_proxy_api_list(
+  webview: tauri::Webview,
+  api_url: String,
+  country: String,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以拉取代理列表".to_string());
+  }
+  let res = crate::proxy_api::fetch_proxy_list(&api_url, &country).await?;
+  serde_json::to_value(res).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_proxy_api_entries(
+  webview: tauri::Webview,
+  proxy_urls: Vec<String>,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以测试代理".to_string());
+  }
+  let res = crate::proxy_api::test_proxy_entries(proxy_urls).await;
+  serde_json::to_value(res).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn connect_proxy_api_entry(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  proxy_url: String,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以连接代理".to_string());
+  }
+  mgr.connect_proxy_api_entry(&proxy_url).await
+}
+
 #[tauri::command]
 async fn upsert_mcp_server(
   app: AppHandle,
@@ -3311,6 +3350,9 @@ pub fn run() {
       inject_9router,
       patch_9router,
       set_auto_inject_9router,
+      fetch_proxy_api_list,
+      test_proxy_api_entries,
+      connect_proxy_api_entry,
       upsert_mcp_server,
       delete_mcp_server,
       test_mcp_server,

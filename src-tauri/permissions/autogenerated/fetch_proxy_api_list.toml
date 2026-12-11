@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fetch-proxy-api-list"
+description = "Enables the fetch_proxy_api_list command without any pre-configured scope."
+commands.allow = ["fetch_proxy_api_list"]
+
+[[permission]]
+identifier = "deny-fetch-proxy-api-list"
+description = "Denies the fetch_proxy_api_list command without any pre-configured scope."
+commands.deny = ["fetch_proxy_api_list"]
