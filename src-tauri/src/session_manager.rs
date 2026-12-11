@@ -29540,6 +29540,247 @@ impl SessionManager {
       .await
   }
 
+
+  /// Tahap 5 (fork Arif): chat akun custom-site (Gemini/M365/
+  /// Claude) lewat WebView akunnya sendiri. Memakai mekanisme
+  /// grup yang terbukti: ensure webview siap (prewarm), adapter
+  /// selektor per host, injeksi prompt ke composer, poll DOM
+  /// balasan sampai done/timeout. on_text menerima teks penuh
+  /// terbaru tiap tumbuh (gateway mengubahnya jadi delta SSE).
+  /// Tidak membaca/mengirim cookie atau token akun.
+  #[cfg(desktop)]
+  #[allow(clippy::too_many_arguments)]
+  pub async fn ask_webview_account(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    provider_id: &str,
+    uuid: &str,
+    model: &str,
+    prompt: &str,
+    attachments: &[crate::protocol_client::DirectUploadAttachment],
+    start_new_chat: bool,
+    timeout_secs: u64,
+    job_id: &str,
+    on_text: &mut (dyn FnMut(&str) + Send),
+  ) -> Result<(String, Vec<GroupMediaAttachment>), crate::webview_automation::WebviewChatFailure>
+  {
+    use crate::webview_automation::{classify_poll_state, classify_send_status, WebviewChatFailure};
+    let fail = |status: u16, code: &'static str, message: String| {
+      WebviewChatFailure::new(
+        status,
+        code,
+        message,
+        Some(format!(
+          "Open account {model} in Diehao-Arif, check its web view, then retry."
+        )),
+      )
+    };
+    let Some(pid) = ProviderId::parse(provider_id) else {
+      return Err(fail(404, "model_not_found", format!("Account {model} not found.")));
+    };
+    let key = AccountKey { provider_id: pid, uuid: uuid.to_string() };
+    let (wv, _vid) = self
+      .ensure_group_member_webview_ready(app, &key)
+      .await
+      .map_err(|e| {
+        if e.contains("未登录") || e.contains("登录") {
+          fail(
+            409,
+            "account_not_authenticated",
+            format!("Account {model} is not signed in in its web view."),
+          )
+        } else {
+          fail(
+            503,
+            "webview_unavailable",
+            format!("Account {model} web view could not be opened or did not finish loading."),
+          )
+        }
+      })?;
+    Self::wake_and_settle_group_webview(&wv).await;
+    let adapter = {
+      let locked = self.inner.lock().await;
+      let host = wv
+        .url()
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_default();
+      site_adapters::resolve_adapter_for_host(&locked.app_data_dir, &host)
+    };
+    if start_new_chat {
+      let clicked = if adapter.new_chat_selectors.is_empty() {
+        false
+      } else {
+        Self::eval_json_callback(&wv, &build_new_chat_click_js(&adapter))
+          .await
+          .and_then(|v| v.get("clicked").and_then(|b| b.as_bool()))
+          .unwrap_or(false)
+      };
+      if clicked {
+        Self::wait_webview_settled(&wv, 14).await;
+      } else if let Some(new_url) = adapter
+        .new_chat_url
+        .as_deref()
+        .and_then(|u| Url::parse(u).ok())
+      {
+        let cur = wv.url().ok();
+        let already = cur
+          .as_ref()
+          .map(|u| Self::normalize_url_for_thread(u) == Self::normalize_url_for_thread(&new_url))
+          .unwrap_or(false);
+        if !already && wv.navigate(new_url).is_ok() {
+          Self::wait_webview_settled(&wv, 20).await;
+        }
+      }
+      Self::wake_and_settle_group_webview(&wv).await;
+    }
+    if !attachments.is_empty()
+      && !Self::try_attach_binary_files_in_webview(&wv, &adapter, attachments).await
+    {
+      return Err(fail(
+        502,
+        "attachment_failed",
+        format!("Account {model} web view did not accept the attachment(s)."),
+      ));
+    }
+    // Injeksi prompt; no_composer diulang sebentar (halaman
+    // mungkin masih render sesudah chat baru).
+    let send_js = build_group_send_js(&adapter, job_id, prompt);
+    let mut send_failure: Option<WebviewChatFailure> = None;
+    let mut sent = false;
+    for attempt in 0..16 {
+      match Self::eval_json_callback(&wv, &send_js).await {
+        Some(res) => {
+          if res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+            sent = true;
+            break;
+          }
+          let status = res.get("status").and_then(|v| v.as_str()).unwrap_or("error");
+          if status == "no_composer" && attempt < 15 {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            continue;
+          }
+          send_failure = Some(classify_send_status(status, model).unwrap_or_else(|| {
+            fail(
+              502,
+              "upstream_error",
+              format!("Account {model} web view rejected the prompt."),
+            )
+          }));
+          break;
+        }
+        None => {
+          if attempt == 15 {
+            send_failure = Some(fail(
+              503,
+              "webview_unavailable",
+              format!("Account {model} web view did not respond to prompt injection."),
+            ));
+          }
+          tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+      }
+    }
+    if !sent {
+      return Err(send_failure.unwrap_or_else(|| {
+        fail(502, "upstream_error", format!("Account {model} failed to send."))
+      }));
+    }
+    // Poll balasan DOM sampai done / error terklasifikasi /
+    // timeout. Teks tumbuh diteruskan untuk streaming delta.
+    let poll_js = build_group_poll_js(&adapter, job_id);
+    let deadline =
+      tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs.clamp(10, 900));
+    let mut last_text = String::new();
+    let mut eval_misses = 0usize;
+    loop {
+      if tokio::time::Instant::now() >= deadline {
+        return Err(WebviewChatFailure::new(
+          504,
+          "upstream_timeout",
+          format!("Account {model} did not finish within {timeout_secs} seconds."),
+          Some("Retry, or check the account web view in Diehao-Arif.".to_string()),
+        ));
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+      let res = match Self::eval_json_callback(&wv, &poll_js).await {
+        Some(v) => {
+          eval_misses = 0;
+          v
+        }
+        None => {
+          eval_misses += 1;
+          if eval_misses >= 8 {
+            return Err(fail(
+              503,
+              "webview_unavailable",
+              format!("Account {model} web view closed or stopped responding while replying."),
+            ));
+          }
+          continue;
+        }
+      };
+      let state = res.get("state").and_then(|v| v.as_str()).unwrap_or("streaming");
+      let transient = res.get("transient").and_then(|v| v.as_bool()).unwrap_or(false);
+      let raw = res.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+      let text = if transient {
+        String::new()
+      } else {
+        Self::clean_extracted_reply_text(&raw)
+      };
+      if !text.is_empty() && text != last_text {
+        last_text = text.clone();
+        on_text(&last_text);
+      }
+      match state {
+        "done" => {
+          let final_text = if !text.is_empty() { text } else { last_text };
+          if final_text.trim().is_empty() {
+            return Err(fail(
+              502,
+              "empty_reply",
+              format!("Account {model} finished without a readable reply."),
+            ));
+          }
+          let media: Vec<GroupMediaAttachment> = res
+            .get("media")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+              arr
+                .iter()
+                .filter_map(|item| {
+                  let url = item.get("url")?.as_str()?.trim();
+                  if url.is_empty() {
+                    return None;
+                  }
+                  let mime_type = item.get("mimeType").and_then(|v| v.as_str()).map(ToString::to_string);
+                  let kind = crate::protocol_client::classify_media_kind(url, mime_type.as_deref(), None);
+                  Some(GroupMediaAttachment {
+                    kind: kind.to_string(),
+                    url: url.to_string(),
+                    mime_type,
+                    name: item.get("name").and_then(|v| v.as_str()).map(ToString::to_string),
+                    local_path: None,
+                    text_preview: None,
+                    size_bytes: None,
+                    sync_blob_sha256: None,
+                  })
+                })
+                .collect()
+            })
+            .unwrap_or_default();
+          return Ok((final_text, media));
+        }
+        "streaming" => continue,
+        other => {
+          if let Some(f) = classify_poll_state(other, model) {
+            return Err(f);
+          }
+        }
+      }
+    }
+  }
+
   #[cfg(desktop)]
   async fn ensure_group_member_webview_ready(
     self: &Arc<Self>,

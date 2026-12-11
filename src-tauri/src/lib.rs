@@ -1,6 +1,8 @@
 #[cfg(desktop)]
 mod account_gateway;
 #[cfg(desktop)]
+mod webview_automation;
+#[cfg(desktop)]
 mod router_inject;
 #[cfg(desktop)]
 mod browser_bridge;

@@ -4,9 +4,10 @@
 // (muse-1..N, gemini-1..N, claude-1..N, m365-1..N) agar 9Router,
 // Magpie, Hermes, OpenBot, dan agent lain bisa memanggilnya.
 // Jalur chat memakai SessionManager::send_direct_message yang sudah
-// ada (provider native: muse/hark/cue/xiaodou/dot). Akun situs
-// kustom (Gemini/Claude/M365 WebView) belum punya jalur direct:
-// dijawab 501 jujur, bukan pura-pura bisa.
+// ada (provider native: muse/hark/cue/xiaodou/dot). Tahap 5:
+// akun situs kustom Gemini/M365/Claude menjawab lewat otomasi
+// WebView akunnya (webview_automation + ask_webview_account);
+// situs kustom lain tetap 501 jujur.
 //
 // Keamanan: bind 127.0.0.1 saja, Bearer token wajib, token
 // dibangkitkan lokal dan disimpan di settings store (sama seperti
@@ -195,6 +196,8 @@ pub struct GatewayModel {
   pub quota_percent: Option<u8>,
   /// true bila provider punya jalur direct chat native.
   pub direct: bool,
+  /// true bila akun custom-site punya otomasi WebView (tahap 5).
+  pub webview_chat: bool,
   /// Nama model berbasis alias akun, mis. muse-ariefwork28.
   /// Menghindari kebingungan urutan muse-1/muse-2.
   pub alias_model: Option<String>,
@@ -219,6 +222,7 @@ impl GatewayModel {
         "quotaText": self.quota_text,
         "quotaPercent": self.quota_percent,
         "directChat": self.direct,
+        "webviewChat": self.webview_chat,
         "ready": self.ready(),
         "actionNeeded": self.action_needed(),
         "aliasModel": self.alias_model,
@@ -232,12 +236,22 @@ impl GatewayModel {
 impl GatewayModel {
   pub fn ready(&self) -> bool {
     // Balasan direct yang pernah selesai juga bukti siap, walau
-    // auth_state lama belum terbarui (cache status).
-    self.direct && (self.auth_state == "authenticated" || self.last_direct_ok_ms.is_some())
+    // auth_state lama belum terbarui (cache status). Akun WebView
+    // auth_state-nya sering unknown walau sesi situs hidup;
+    // logged_out tetap tidak siap.
+    (self.direct && (self.auth_state == "authenticated" || self.last_direct_ok_ms.is_some()))
+      || (self.webview_chat && self.auth_state != "logged_out")
   }
   pub fn action_needed(&self) -> Option<String> {
-    if !self.direct {
-      Some("Custom-site WebView account: sign-in/quota/proxy are managed in Diehao-Arif; automated chat is not available yet.".to_string())
+    if !self.direct && !self.webview_chat {
+      Some("Custom-site WebView account without a chat adapter yet: sign-in/quota/proxy are managed in Diehao-Arif; automated chat is not available for this site.".to_string())
+    } else if self.webview_chat && self.auth_state == "logged_out" {
+      Some(format!(
+        "Account {} ({}) is logged out. Sign in again in its Diehao-Arif web view; routing skips it.",
+        self.model, self.alias
+      ))
+    } else if self.webview_chat {
+      None
     } else if self.auth_state == "logged_out" && self.last_direct_ok_ms.is_none() {
       Some(format!(
         "Account {} ({}) is logged out. Sign in again in Diehao-Arif, or delete this stale{} entry; routing skips it.",
@@ -381,6 +395,8 @@ pub fn build_gateway_models(
         quota_text: acc.quota_text.clone(),
         quota_percent: acc.quota_percent,
         direct: provider_has_direct_chat(&acc.provider_id),
+        webview_chat: acc.provider_id.is_custom()
+          && crate::webview_automation::webview_chat_supported_slug(&slug),
         alias_model: {
           let a = slugify(&acc.alias);
           if a.is_empty() || a.chars().all(|c| c.is_ascii_digit()) {
@@ -444,6 +460,11 @@ fn lock_for_account(provider_id: &str, uuid: &str) -> Arc<tokio::sync::Mutex<()>
     .entry(key)
     .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
     .clone()
+}
+
+fn webview_sessions() -> &'static StdMutex<HashMap<String, String>> {
+  static SESSIONS: OnceLock<StdMutex<HashMap<String, String>>> = OnceLock::new();
+  SESSIONS.get_or_init(|| StdMutex::new(HashMap::new()))
 }
 
 /// Ratakan messages OpenAI menjadi satu prompt. Utas direct chat
@@ -971,16 +992,22 @@ pub async fn ask_account_ex(
     r.provider_id = target.provider_id.clone();
     r.uuid = target.uuid.clone();
   });
-  if !target.direct {
+  if !target.direct && !target.webview_chat {
     return Err(fail(
       &opts,
       GatewayError::NotImplemented(format!(
-        "account {} ({}) is a custom-site WebView account without a direct-chat path yet; sign-in/quota/proxy stay managed in Diehao-Arif",
+        "account {} ({}) is a custom-site WebView account without a chat adapter yet; sign-in/quota/proxy stay managed in Diehao-Arif",
         target.model, target.alias
       )),
     ));
   }
-  if target.auth_state != "authenticated" && target.last_direct_ok_ms.is_none() {
+  if target.webview_chat && target.auth_state == "logged_out" {
+    return Err(fail(
+      &opts,
+      GatewayError::upstream("请先完成该账号的登录授权", &target.model),
+    ));
+  }
+  if target.direct && target.auth_state != "authenticated" && target.last_direct_ok_ms.is_none() {
     return Err(fail(
       &opts,
       GatewayError::upstream("请先完成该账号的登录授权", &target.model),
@@ -995,6 +1022,87 @@ pub async fn ask_account_ex(
   let _guard = lock.lock().await;
   let ev = record_task_event(&request_id, "running", json!({"phase": "sending"}));
   emit(&opts, ev);
+
+  if target.webview_chat {
+    // Tahap 5: otomasi WebView akun (antrean per akun sama).
+    let start_new_chat = {
+      let key = format!("{}/{}", target.provider_id, target.uuid);
+      let mut map = webview_sessions().lock().unwrap_or_else(|e| e.into_inner());
+      let prev = map.get(&key).cloned();
+      let start = crate::webview_automation::should_start_new_chat(
+        prev.as_deref(),
+        session.as_deref(),
+      );
+      match &session {
+        Some(sess) => {
+          map.insert(key, sess.clone());
+        }
+        None => {
+          map.remove(&key);
+        }
+      }
+      start
+    };
+    let timeout = timeout_secs.clamp(10, 900);
+    let mut sent = String::new();
+    let event_tx = opts.event_tx.clone();
+    let req_id_cb = request_id.clone();
+    let mut on_text = |full: &str| {
+      let delta = text_delta(&sent, full);
+      if !delta.is_empty() {
+        sent = full.to_string();
+        if let Some(tx) = &event_tx {
+          let _ = tx.send(json!({"type": "delta", "requestId": req_id_cb, "content": delta}));
+        }
+      }
+    };
+    let result = mgr
+      .ask_webview_account(
+        app,
+        &target.provider_id,
+        &target.uuid,
+        &target.model,
+        prompt,
+        &opts.attachments,
+        start_new_chat,
+        timeout,
+        &request_id,
+        &mut on_text,
+      )
+      .await;
+    return match result {
+      Ok((content, media_raw)) => {
+        let media = media_to_json(&media_raw);
+        update_task(&request_id, |r| {
+          r.content = Some(content.clone());
+          r.media = media.clone();
+          r.approval = None;
+        });
+        let ev = record_task_event(
+          &request_id,
+          "done",
+          json!({"media": media, "contentLength": content.len(), "via": "webview"}),
+        );
+        emit(&opts, ev);
+        Ok(AskOutcome {
+          model: target.model.clone(),
+          content,
+          request_id: request_id.clone(),
+          session: session.clone(),
+          media,
+        })
+      }
+      Err(f) => Err(fail(
+        &opts,
+        GatewayError::Classified {
+          status: f.status,
+          code: f.code,
+          message: f.message,
+          action: f.action,
+        },
+      )),
+    };
+  }
 
   let effective_prompt = match &session {
     Some(sess) => format!("[Diehao session: {sess}]\n{prompt}"),
@@ -1756,8 +1864,13 @@ mod tests {
     assert!(models[0].direct);
     assert_eq!(models[0].alias_model.as_deref(), Some("muse-utama"));
     assert!(models[2].alias_model.is_some());
-    assert!(!models[2].direct);
-    assert!(!models[3].direct);
+    assert!(!models[2].direct && models[2].webview_chat && models[2].ready());
+    assert!(!models[3].direct && models[3].webview_chat);
+    // gemini-1, m365-1, claude-1 semua webview; muse tidak.
+    let by_id = |id: &str| models.iter().find(|m| m.model == id).unwrap();
+    assert!(by_id("m365-1").webview_chat && by_id("claude-1").webview_chat);
+    assert!(!by_id("muse-1").webview_chat);
+    assert_eq!(by_id("gemini-1").to_openai_json()["diehao"]["webviewChat"], true);
   }
 
   #[test]

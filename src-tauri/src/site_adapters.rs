@@ -225,6 +225,133 @@ pub fn builtin_site_adapters() -> Vec<SiteAdapterConfig> {
       prefer_enter_submit: true,
       async_agent: true,
     },
+
+    // Tahap 5 (fork Arif): adapter terpusat layanan custom-site
+    // agar gateway gemini-*/m365-*/claude-* menjawab lewat
+    // WebView akun. Selektor berlapis: spesifik dulu, generik
+    // terakhir; override pengguna di site_adapters.json menang.
+    SiteAdapterConfig {
+      id: "gemini".to_string(),
+      name: "Gemini".to_string(),
+      host_patterns: svec(&["gemini.google.com", "*.gemini.google.com"]),
+      composer_selectors: svec(&[
+        "rich-textarea .ql-editor",
+        "div[contenteditable=\"true\"][aria-label*=\"prompt\" i]",
+        "div[contenteditable=\"true\"][aria-label*=\"Gemini\" i]",
+        "[contenteditable=\"true\"]",
+        "textarea",
+      ]),
+      send_button_selectors: svec(&[
+        "button[aria-label*=\"Send\" i]",
+        "button.send-button",
+        "button[data-testid*=\"send\" i]",
+        "button[type=\"submit\"]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[aria-label*=\"Stop\" i]",
+        "button[data-testid*=\"stop\" i]",
+      ]),
+      message_list_selectors: svec(&["main", "[role=\"main\"]", "chat-window"]),
+      assistant_message_selectors: svec(&[
+        "model-response",
+        "message-content",
+        ".model-response-text",
+        "[data-message-author-role=\"assistant\"]",
+      ]),
+      new_chat_selectors: svec(&[
+        "button[aria-label*=\"New chat\" i]",
+        "a[href=\"/app\"]",
+        "button[data-testid*=\"new-chat\" i]",
+      ]),
+      new_chat_url: Some("https://gemini.google.com/app".to_string()),
+      thread_url_patterns: svec(&["/app/"]),
+      transient_status_words: svec(&["Thinking", "Generating", "正在思考", "生成中"]),
+      chat_api_patterns: svec(&["/batchexecute", "/_/BardChatUi/", "/stream"]),
+      prefer_enter_submit: true,
+      async_agent: false,
+    },
+    SiteAdapterConfig {
+      id: "m365".to_string(),
+      name: "Microsoft 365 Copilot".to_string(),
+      host_patterns: svec(&[
+        "m365.cloud.microsoft",
+        "copilot.microsoft.com",
+        "www.microsoft365.com",
+        "microsoft365.com",
+      ]),
+      composer_selectors: svec(&[
+        "textarea[placeholder*=\"Copilot\" i]",
+        "textarea[placeholder*=\"message\" i]",
+        "[contenteditable=\"true\"][role=\"textbox\"]",
+        "textarea",
+        "[contenteditable=\"true\"]",
+      ]),
+      send_button_selectors: svec(&[
+        "button[aria-label*=\"Send\" i]",
+        "button[data-testid*=\"send\" i]",
+        "button[title*=\"Send\" i]",
+        "button[type=\"submit\"]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[aria-label*=\"Stop\" i]",
+        "button[data-testid*=\"stop\" i]",
+      ]),
+      message_list_selectors: svec(&["main", "[role=\"main\"]", "[data-testid*=\"chat\" i]"]),
+      assistant_message_selectors: svec(&[
+        "[data-role=\"assistant\"]",
+        "[data-message-author-role=\"assistant\"]",
+        "cib-message[source=\"bot\"]",
+        "[data-testid*=\"assistant\" i]",
+      ]),
+      new_chat_selectors: svec(&[
+        "button[aria-label*=\"New chat\" i]",
+        "button[aria-label*=\"New topic\" i]",
+        "button[data-testid*=\"new-chat\" i]",
+      ]),
+      new_chat_url: Some("https://m365.cloud.microsoft/chat".to_string()),
+      thread_url_patterns: svec(&["/chat/"]),
+      transient_status_words: svec(&["Thinking", "Generating", "Searching", "正在思考"]),
+      chat_api_patterns: svec(&["/api/", "/chat", "/conversation", "/stream"]),
+      prefer_enter_submit: true,
+      async_agent: false,
+    },
+    SiteAdapterConfig {
+      id: "claude".to_string(),
+      name: "Claude".to_string(),
+      host_patterns: svec(&["claude.ai", "*.claude.ai"]),
+      composer_selectors: svec(&[
+        "div[contenteditable=\"true\"][aria-label*=\"Claude\" i]",
+        ".ProseMirror[contenteditable=\"true\"]",
+        "[contenteditable=\"true\"]",
+        "textarea",
+      ]),
+      send_button_selectors: svec(&[
+        "button[aria-label*=\"Send\" i]",
+        "button[data-testid*=\"send\" i]",
+        "button[type=\"submit\"]",
+      ]),
+      stop_button_selectors: svec(&[
+        "button[aria-label*=\"Stop\" i]",
+        "button[data-testid*=\"stop\" i]",
+      ]),
+      message_list_selectors: svec(&["main", "[role=\"main\"]"]),
+      assistant_message_selectors: svec(&[
+        ".font-claude-message",
+        "[data-is-streaming]",
+        "[data-message-author-role=\"assistant\"]",
+        "[data-testid*=\"assistant\" i]",
+      ]),
+      new_chat_selectors: svec(&[
+        "a[href=\"/new\"]",
+        "button[aria-label*=\"New chat\" i]",
+      ]),
+      new_chat_url: Some("https://claude.ai/new".to_string()),
+      thread_url_patterns: svec(&["/chat/"]),
+      transient_status_words: svec(&["Thinking", "正在思考"]),
+      chat_api_patterns: svec(&["/api/", "/completion", "/stream"]),
+      prefer_enter_submit: true,
+      async_agent: false,
+    },
     SiteAdapterConfig {
       id: "generic".to_string(),
       name: "通用适配兜底".to_string(),
@@ -720,6 +847,10 @@ mod tests {
     assert_eq!(resolve_adapter_for_host(&dir, "muse.ai").id, "muse");
     assert_eq!(resolve_adapter_for_host(&dir, "sub.muse.ai").id, "muse");
     assert_eq!(resolve_adapter_for_host(&dir, "app.hark.com").id, "hark");
+    assert_eq!(resolve_adapter_for_host(&dir, "gemini.google.com").id, "gemini");
+    assert_eq!(resolve_adapter_for_host(&dir, "m365.cloud.microsoft").id, "m365");
+    assert_eq!(resolve_adapter_for_host(&dir, "copilot.microsoft.com").id, "m365");
+    assert_eq!(resolve_adapter_for_host(&dir, "claude.ai").id, "claude");
     assert_eq!(resolve_adapter_for_host(&dir, "unknown.example.org").id, "generic");
     let _ = fs::remove_dir_all(&dir);
   }

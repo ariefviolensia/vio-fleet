@@ -181,3 +181,31 @@ provider/combo is quietly re-injected.
   Honest boundary: Diehao has one direct thread per account, so sessions
   are logical separation, not parallel native threads; tasks on one
   account still serialize.
+
+## Stage 5 (arif5): Gemini/M365/Claude WebView chat via gateway
+
+- Custom-site accounts for **Gemini, Microsoft 365 Copilot, and Claude**
+  now answer through the gateway (`gemini-1`, `m365-1`, `claude-1`, ...)
+  instead of returning 501. Other custom sites still return an honest
+  501. `GET /v1/models` marks these with `diehao.webviewChat: true`.
+- Mechanism: the account's own WebView is opened/prewarmed, the prompt
+  is injected into the site composer, submitted, and the reply DOM is
+  polled until done or timeout — the same send/poll automation the
+  group chat already used. No account cookies/tokens are read or sent.
+- Central per-service selector adapters (composer/send/stop/assistant/
+  new-chat, layered fallbacks) live in `site_adapters.rs` and can be
+  overridden per user via `site_adapters.json` when a site redesigns.
+- Per-account queue still applies. Sessions: without `diehao_session`
+  each call starts a new site chat (the gateway prompt already carries
+  full context); with a session, a new chat starts only when the
+  session changes for that account. Honest boundary: one WebView per
+  account, so switching sessions abandons the previous site thread.
+- Streaming deltas come from the growing reply text. Attachments are
+  offered to the site composer; if the site rejects them the request
+  fails with `attachment_failed` instead of silently dropping them.
+- Structured English errors: `409 account_not_authenticated` (signed
+  out), `409 verification_required` / `waiting_approval`,
+  `409 composer_not_found` (layout changed or still loading),
+  `502 webview_page_error` / `webview_send_stalled` / `empty_reply`,
+  `503 webview_unavailable`, `504 upstream_timeout` — each with an
+  action telling you to open the account in Diehao-Arif.
