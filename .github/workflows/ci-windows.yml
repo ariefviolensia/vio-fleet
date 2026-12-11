@@ -1,0 +1,60 @@
+name: CI Windows (Diehao-Arif)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Audit ACL command Tauri
+        run: python scripts/check-acl.py
+
+      - name: Install frontend deps
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Test Rust (modul fork)
+        working-directory: src-tauri
+        run: |
+          cargo test router_inject
+          cargo test account_gateway
+          cargo test proxy_api
+
+      - name: Build installer Tauri (NSIS)
+        run: npm run tauri build
+
+      - name: Kumpulkan artefak
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-artifact | Out-Null
+          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe dist-artifact/ -ErrorAction SilentlyContinue
+          Copy-Item src-tauri/target/release/multi-agent-account-manager.exe dist-artifact/Diehao-Arif-portable.exe -ErrorAction SilentlyContinue
+          Get-ChildItem dist-artifact | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diehao-arif-windows
+          path: dist-artifact/
+          if-no-files-found: error

@@ -29,3 +29,18 @@ node_modules/
 dist/
 src-tauri/target/
 dist-artifact/
+
+# Diehao-Arif: data akun, rahasia, artefak lokal — jangan pernah commit
+accounts.json
+**/accounts.json
+profiles/
+**/profiles/
+*.log
+logs/
+backups/
+**/backups/
+*.bak
+*.tmp
+gateway-token*
+*token*.txt
+dist-artifact/

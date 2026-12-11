@@ -1,3 +1,35 @@
+# Diehao-Arif
+
+Fork pribadi dari [Diehao / Multi-Agent Account Manager](https://github.com/ldjx7/multi-agent-account-manager)
+(Apache-2.0, lihat [LICENSE](LICENSE)) untuk kebutuhan Arif: banyak akun AI
+terisolasi + proxy per akun + kuota, diterbitkan sebagai model per akun
+(`muse-1`..`muse-10`, `gemini-1`..N, `m365-1`..N) agar bisa dipanggil AI
+agent lain lewat 9Router/Magpie/Hermes/OpenBot.
+
+Fitur tambahan fork sampai tahap 3 (v0.7.1-arif3):
+
+1. Gateway akun OpenAI-compatible lokal `127.0.0.1:19733`
+   (`/v1/models`, `/v1/chat/completions`, Bearer token, antrean per akun).
+2. Tool MCP `ask_account`, `list_accounts`, `quota_status`.
+3. Preset tambah akun Copilot M365.
+4. Tombol Suntik ke 9Router + suntik otomatis + combo `muse-auto`,
+   dan tombol Patch 9Router sesudah 9Router update.
+5. Menu Proxy API ProxyScrape: ambil daftar per negara, tes koneksi,
+   klik Connect tersambung ke akun aktif.
+6. Identitas aplikasi terpisah (`Diehao-Arif`, `com.arif.diehaoarif`)
+   agar tidak menimpa instalasi upstream.
+
+Build Windows: Rust stable, Node LTS, VS Build Tools MSVC, WebView2,
+lalu `npm ci && npm run build && npm run tauri build`. CI Windows ada di
+`.github/workflows/ci-windows.yml`. Detail pemakaian: [README-ARIF.md](README-ARIF.md).
+
+Batas jujur: akun WebView (Gemini/Claude/M365) belum menjawab lewat
+gateway (501), streaming belum ada, protokol Muse native tidak resmi
+dan bisa ditutup Meta sewaktu-waktu. Data akun dan token tidak pernah
+masuk repo ini.
+
+---
+
 # 叠号（Multi-Agent Account Manager）
 
 **简体中文** | [English](README.en.md)
