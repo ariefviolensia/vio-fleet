@@ -803,6 +803,21 @@ pub fn account_tools_to_mcp_list() -> Vec<Value> {
       "inputSchema": { "type": "object", "properties": {} }
     }),
     json!({
+      "name": "video_queue_list",
+      "description": "Video Factory queue: projects, clips, Flow quota accounts and settings (stage 6). Read-only.",
+      "inputSchema": { "type": "object", "properties": { "today": { "type": "string", "description": "Local date YYYY-MM-DD for daily quota reset view" } } }
+    }),
+    json!({
+      "name": "video_queue_add",
+      "description": "Add to Video Factory: action add_project | add_clip | split_script | upsert_account with payload fields (title/idea/script, projectId/scene/prompt/tier, label/plan). Never renders or spends Flow credits.",
+      "inputSchema": { "type": "object", "properties": { "action": { "type": "string" }, "payload": { "type": "object" } }, "required": ["action", "payload"] }
+    }),
+    json!({
+      "name": "video_queue_update",
+      "description": "Update Video Factory: action update_clip | update_project | assign | set_used | update_settings with payload. assign reserves quota credits and respects busy window for free accounts; payload needs today (YYYY-MM-DD) and hour for assign.",
+      "inputSchema": { "type": "object", "properties": { "action": { "type": "string" }, "payload": { "type": "object" } }, "required": ["action", "payload"] }
+    }),
+    json!({
       "name": "quota_status",
       "description": "Status kuota semua akun (atau satu model bila argumen model diisi).",
       "inputSchema": {
@@ -936,6 +951,28 @@ async fn call_account_tool(
         .await
         .map(|v| v.to_string())
         .map_err(|e| e.message().to_string())
+    }
+    "video_queue_list" | "video_queue_add" | "video_queue_update" => {
+      use tauri::Manager as _;
+      let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+      let mut store = crate::video_factory::load_store(&dir);
+      if tool_name == "video_queue_list" {
+        let today = tool_args.get("today").and_then(|v| v.as_str()).unwrap_or("");
+        return Ok(crate::video_factory::state_json(&store, today).to_string());
+      }
+      let action = tool_args.get("action").and_then(|v| v.as_str()).ok_or_else(|| "argumen action wajib".to_string())?;
+      let allowed: &[&str] = if tool_name == "video_queue_add" {
+        &["add_project", "add_clip", "split_script", "upsert_account"]
+      } else {
+        &["update_clip", "update_project", "assign", "set_used", "update_settings"]
+      };
+      if !allowed.contains(&action) {
+        return Err(format!("action '{action}' tidak diizinkan untuk {tool_name}"));
+      }
+      let payload = tool_args.get("payload").cloned().unwrap_or_else(|| json!({}));
+      let result = crate::video_factory::mutate(&mut store, action, &payload)?;
+      crate::video_factory::save_store(&dir, &store)?;
+      Ok(result.to_string())
     }
     other => Err(format!("tool akun tidak dikenal: {other}")),
   }

@@ -31,6 +31,7 @@ mod site_adapters;
 mod storage;
 mod sync_bundle;
 mod updater;
+mod video_factory;
 
 use platform::ProxyTestResult;
 use session_manager::{
@@ -61,6 +62,40 @@ static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 struct TrayItems {
   toggle: tauri::menu::MenuItem<tauri::Wry>,
   quit: tauri::menu::MenuItem<tauri::Wry>,
+}
+
+
+// Fork Arif stage 6 (arif6): Video Factory commands (manager page only).
+fn vf_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+  app.path().app_data_dir().map_err(|e| e.to_string())
+}
+fn vf_guard(webview: &tauri::Webview) -> Result<(), String> {
+  if webview.label() != "manager" { return Err("Video Factory is only available on the manager page".to_string()); }
+  Ok(())
+}
+#[tauri::command]
+async fn vf_get_state(app: AppHandle, webview: tauri::Webview, today: String) -> Result<serde_json::Value, String> {
+  vf_guard(&webview)?;
+  Ok(video_factory::state_json(&video_factory::load_store(&vf_dir(&app)?), &today))
+}
+#[tauri::command]
+async fn vf_mutate(app: AppHandle, webview: tauri::Webview, action: String, payload: serde_json::Value, today: String) -> Result<serde_json::Value, String> {
+  vf_guard(&webview)?;
+  let dir = vf_dir(&app)?;
+  let mut store = video_factory::load_store(&dir);
+  let result = video_factory::mutate(&mut store, &action, &payload)?;
+  video_factory::save_store(&dir, &store)?;
+  Ok(serde_json::json!({ "result": result, "state": video_factory::state_json(&store, &today) }))
+}
+#[tauri::command]
+async fn vf_export(app: AppHandle, webview: tauri::Webview, project_id: String) -> Result<serde_json::Value, String> {
+  vf_guard(&webview)?;
+  video_factory::export_package(&video_factory::load_store(&vf_dir(&app)?), &project_id)
+}
+#[tauri::command]
+async fn vf_ffmpeg_status(webview: tauri::Webview) -> Result<serde_json::Value, String> {
+  vf_guard(&webview)?;
+  Ok(video_factory::ffmpeg_status())
 }
 
 #[tauri::command]
@@ -3395,6 +3430,10 @@ pub fn run() {
       delete_im_channel,
       start_wechat_ilink_qr_login,
       poll_wechat_ilink_qr_login,
+      vf_get_state,
+      vf_mutate,
+      vf_export,
+      vf_ffmpeg_status,
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application")

@@ -209,3 +209,27 @@ provider/combo is quietly re-injected.
   `502 webview_page_error` / `webview_send_stalled` / `empty_reply`,
   `503 webview_unavailable`, `504 upstream_timeout` — each with an
   action telling you to open the account in Diehao-Arif.
+
+## Stage 6 (arif6): Video Factory — production queue + Flow quota scheduler
+
+- English "Video Factory" panel (bottom-left button): projects (idea/topic,
+  script, voice-over/SRT notes, edit status, manual upload status), clips per
+  scene (Veo prompt, duration, tier, assigned Gemini/Flow account, status,
+  QC pass/fail/retake), split-script into clips, auto-assign, quota view,
+  production-package export (Markdown + JSON + SRT + ffmpeg commands).
+- Quota scheduler: per-account daily credits (default 50, free and Plus the
+  same), Veo Lite 10 / Fast 20, daily reset with no rollover, Plus +200/month
+  noted, free accounts skipped in the busy window (default 21:00-24:00 local)
+  when enabled, load spread to the account with most remaining credit,
+  credits reserved at assignment, retakes re-queued to another account.
+- Persistence: `video-factory.json` in the app data dir, separate from
+  `accounts.json`; no account credentials are read.
+- ffmpeg: detection only (ffmpeg/ffprobe version) plus exported concat /
+  subtitle (soft + burn-in) commands to run manually or via GPA-Multi. The
+  app does not install ffmpeg or run heavy edits.
+- MCP tools on the local MCP server: `video_queue_list`, `video_queue_add`,
+  `video_queue_update` so Hermes can fill and update the queue.
+- Honest limits: Flow/Veo rendering is NOT automated — clips are rendered
+  manually in Flow (visuals only, voice-over recorded separately), QC is a
+  manual status (no vision QC), and upload is manual. Nothing publishes
+  automatically and no Flow credits are spent by this app.

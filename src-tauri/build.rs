@@ -158,6 +158,10 @@ const APP_COMMANDS: &[&str] = &[
   "fetch_proxy_api_list",
   "test_proxy_api_entries",
   "connect_proxy_api_entry",
+  "vf_get_state",
+  "vf_mutate",
+  "vf_export",
+  "vf_ffmpeg_status",
 ];
 
 fn main() {

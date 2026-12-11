@@ -170,6 +170,10 @@
     "allow-set-auto-inject-9router",
     "allow-fetch-proxy-api-list",
     "allow-test-proxy-api-entries",
-    "allow-connect-proxy-api-entry"
+    "allow-connect-proxy-api-entry",
+    "allow-vf-get-state",
+    "allow-vf-mutate",
+    "allow-vf-export",
+    "allow-vf-ffmpeg-status"
   ]
 }
