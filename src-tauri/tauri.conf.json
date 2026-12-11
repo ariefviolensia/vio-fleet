@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "叠号",
-  "version": "0.7.0",
-  "identifier": "com.ldjx.accountmanager",
+  "productName": "Diehao-Arif",
+  "version": "0.7.1-arif1",
+  "identifier": "com.arif.diehaoarif",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -18,7 +18,10 @@
   "bundle": {
     "active": true,
     "shortDescription": "AI 助手账号切换器",
-    "targets": ["dmg", "nsis"],
+    "targets": [
+      "dmg",
+      "nsis"
+    ],
     "macOS": {
       "minimumSystemVersion": "14.0"
     },
