@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vf-ffmpeg-status"
+description = "Enables the vf_ffmpeg_status command without any pre-configured scope."
+commands.allow = ["vf_ffmpeg_status"]
+
+[[permission]]
+identifier = "deny-vf-ffmpeg-status"
+description = "Denies the vf_ffmpeg_status command without any pre-configured scope."
+commands.deny = ["vf_ffmpeg_status"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vf-mutate"
+description = "Enables the vf_mutate command without any pre-configured scope."
+commands.allow = ["vf_mutate"]
+
+[[permission]]
+identifier = "deny-vf-mutate"
+description = "Denies the vf_mutate command without any pre-configured scope."
+commands.deny = ["vf_mutate"]
