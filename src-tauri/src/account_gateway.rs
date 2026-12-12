@@ -33,7 +33,14 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
-pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
+/// Default per-account timeout. Healthy Muse replies land in
+/// ~30s; 75s fails a stuck account fast enough for combo
+/// fallback (9Router) to move on, instead of hanging 300s.
+pub const DEFAULT_TIMEOUT_SECS: u64 = 75;
+/// After a timeout the account is marked unhealthy for this long:
+/// routing (ready flag + combo inject order) skips it and direct
+/// requests fail fast with 503 account_cooldown.
+pub const COOLDOWN_SECS: u64 = 300;
 
 #[derive(Debug)]
 pub enum GatewayError {
@@ -209,6 +216,8 @@ pub struct GatewayModel {
   /// Alias sama dipakai akun lain pada provider yang sama
   /// (mis. entri lama logged_out + entri aktif).
   pub duplicate_alias: bool,
+  /// Cooldown sesudah timeout (ms epoch); None bila sehat.
+  pub cooldown_until_ms: Option<u64>,
 }
 
 impl GatewayModel {
@@ -231,13 +240,20 @@ impl GatewayModel {
         "aliasModel": self.alias_model,
         "duplicateAlias": self.duplicate_alias,
         "lastDirectOkMs": self.last_direct_ok_ms,
+        "cooldownUntilMs": self.cooldown_until_ms,
       }
     })
   }
 }
 
 impl GatewayModel {
+  pub fn cooling_down(&self) -> bool {
+    self.cooldown_until_ms.is_some_and(|until| until > now_ms())
+  }
   pub fn ready(&self) -> bool {
+    if self.cooling_down() {
+      return false;
+    }
     // Balasan direct yang pernah selesai juga bukti siap, walau
     // auth_state lama belum terbarui (cache status). Akun WebView
     // auth_state-nya sering unknown walau sesi situs hidup;
@@ -411,6 +427,7 @@ pub fn build_gateway_models(
         last_direct_ok_ms: None,
         last_error: None,
         duplicate_alias: alias_counts.get(&dup_key).copied().unwrap_or(0) > 1,
+        cooldown_until_ms: None,
       }
     })
     .collect()
@@ -420,6 +437,7 @@ pub async fn list_gateway_models(mgr: &SessionManager) -> Vec<GatewayModel> {
   let snap = mgr.get_snapshot().await;
   let mut models = build_gateway_models(&snap.accounts, &snap.custom_providers);
   for m in models.iter_mut() {
+    m.cooldown_until_ms = cooldown_until(&m.provider_id, &m.uuid);
     m.last_direct_ok_ms = snap
       .cue_direct_chats
       .iter()
@@ -486,14 +504,79 @@ fn webview_sessions() -> &'static StdMutex<HashMap<String, String>> {
   SESSIONS.get_or_init(|| StdMutex::new(HashMap::new()))
 }
 
-/// Ratakan messages OpenAI menjadi satu prompt. Utas direct chat
-/// per akun bersifat stateful di Diehao; gateway mengirim konteks
-/// lengkap tiap panggilan agar agent stateless (9Router) tetap
-/// konsisten. Batas jujur: riwayat ikut menumpuk di utas akun.
+// ===== arif8: cooldown akun sesudah timeout =====
+
+fn cooldowns() -> &'static StdMutex<HashMap<String, u64>> {
+  static MAP: OnceLock<StdMutex<HashMap<String, u64>>> = OnceLock::new();
+  MAP.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+fn cooldown_key(provider_id: &str, uuid: &str) -> String {
+  format!("{provider_id}/{uuid}")
+}
+
+/// Sisa cooldown (ms) dari nilai until; 0 bila sudah lewat.
+pub fn cooldown_remaining_ms(until_ms: Option<u64>, now: u64) -> u64 {
+  until_ms.map(|u| u.saturating_sub(now)).unwrap_or(0)
+}
+
+pub fn mark_account_cooldown(provider_id: &str, uuid: &str) {
+  let until = now_ms() + COOLDOWN_SECS * 1000;
+  if let Ok(mut map) = cooldowns().lock() {
+    map.insert(cooldown_key(provider_id, uuid), until);
+  }
+}
+
+pub fn clear_account_cooldown(provider_id: &str, uuid: &str) {
+  if let Ok(mut map) = cooldowns().lock() {
+    map.remove(&cooldown_key(provider_id, uuid));
+  }
+}
+
+pub fn cooldown_until(provider_id: &str, uuid: &str) -> Option<u64> {
+  let now = now_ms();
+  let mut map = cooldowns().lock().ok()?;
+  let key = cooldown_key(provider_id, uuid);
+  match map.get(&key).copied() {
+    Some(until) if until > now => Some(until),
+    Some(_) => {
+      map.remove(&key);
+      None
+    }
+    None => None,
+  }
+}
+
+/// Ratakan messages OpenAI menjadi satu prompt (arif8).
+///
+/// Hanya pesan user terakhir yang dikirim, plus pesan sesudahnya
+/// (assistant/tool) agar putaran tool agent tetap utuh. System
+/// prompt dan riwayat sebelum user terakhir DIBUANG: utas direct
+/// chat per akun sudah stateful, dan system prompt raksasa agent
+/// (Hermes/OpenBot, ribuan token) membuat akun Muse lambat
+/// (~30 detik) dan balasannya melenceng dari perintah user.
+/// Pola sama dengan shim GPA-Multi yang terbukti exact-reply.
+/// Lampiran tetap diambil dari seluruh messages oleh
+/// parse_attachments. Bila tidak ada pesan user, pesan non-system
+/// terakhir dipakai.
 pub fn flatten_messages(messages: &[Value]) -> Result<String, GatewayError> {
+  let role_of = |msg: &Value| {
+    msg.get("role")
+      .and_then(|v| v.as_str())
+      .unwrap_or("user")
+      .to_string()
+  };
+  let start = messages
+    .iter()
+    .rposition(|m| role_of(m) == "user")
+    .or_else(|| messages.iter().rposition(|m| role_of(m) != "system"))
+    .unwrap_or(0);
   let mut parts: Vec<String> = Vec::new();
-  for msg in messages {
-    let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("user");
+  for msg in &messages[start..] {
+    let role = role_of(msg);
+    if role == "system" {
+      continue;
+    }
     let content = match msg.get("content") {
       Some(Value::String(s)) => s.clone(),
       Some(Value::Array(items)) => items
@@ -511,8 +594,7 @@ pub fn flatten_messages(messages: &[Value]) -> Result<String, GatewayError> {
     if content.is_empty() {
       continue;
     }
-    match role {
-      "system" => parts.push(format!("[System]\n{content}")),
+    match role.as_str() {
       "assistant" => parts.push(format!("[Assistant sebelumnya]\n{content}")),
       "tool" => parts.push(format!("[Hasil tool]\n{content}")),
       _ => parts.push(content.to_string()),
@@ -525,7 +607,6 @@ pub fn flatten_messages(messages: &[Value]) -> Result<String, GatewayError> {
   }
   Ok(parts.join("\n\n"))
 }
-
 
 // ===== Tahap 4: registry tugas, event terstruktur, lampiran, sesi =====
 
@@ -1032,6 +1113,21 @@ pub async fn ask_account_ex(
       GatewayError::upstream("请先完成该账号的登录授权", &target.model),
     ));
   }
+  if target.cooling_down() {
+    let secs = cooldown_remaining_ms(target.cooldown_until_ms, now_ms()) / 1000;
+    return Err(fail(
+      &opts,
+      GatewayError::Classified {
+        status: 503,
+        code: "account_cooldown".to_string(),
+        message: format!(
+          "account {} timed out recently and is cooling down for {} more seconds; routing should use another account",
+          target.model, secs
+        ),
+        action: Some("Retry after the cooldown, or pick another account model.".to_string()),
+      },
+    ));
+  }
   if prompt.trim().is_empty() && opts.attachments.is_empty() {
     return Err(fail(&opts, GatewayError::BadRequest("empty prompt".to_string())));
   }
@@ -1091,6 +1187,7 @@ pub async fn ask_account_ex(
       .await;
     return match result {
       Ok((content, media_raw)) => {
+        clear_account_cooldown(&target.provider_id, &target.uuid);
         let media = media_to_json(&media_raw);
         update_task(&request_id, |r| {
           r.content = Some(content.clone());
@@ -1111,7 +1208,11 @@ pub async fn ask_account_ex(
           media,
         })
       }
-      Err(f) => Err(fail(
+      Err(f) => {
+        if f.status == 504 {
+          mark_account_cooldown(&target.provider_id, &target.uuid);
+        }
+        Err(fail(
         &opts,
         GatewayError::Classified {
           status: f.status,
@@ -1119,7 +1220,8 @@ pub async fn ask_account_ex(
           message: f.message,
           action: f.action,
         },
-      )),
+      ))
+      }
     };
   }
 
@@ -1224,6 +1326,7 @@ pub async fn ask_account_ex(
       }
       match msg.status {
         GroupReplyStatus::Done => {
+          clear_account_cooldown(&target.provider_id, &target.uuid);
           let media = media_to_json(&msg.media);
           update_task(&request_id, |r| {
             r.content = Some(msg.content.clone());
@@ -1259,6 +1362,7 @@ pub async fn ask_account_ex(
       }
     }
     if tokio::time::Instant::now() >= deadline {
+      mark_account_cooldown(&target.provider_id, &target.uuid);
       return Err(fail(
         &opts,
         GatewayError::Timeout(format!(
@@ -1917,15 +2021,54 @@ mod tests {
   }
 
   #[test]
-  fn flatten_messages_keeps_roles_and_text_parts() {
+  fn flatten_messages_sends_only_last_user_message() {
+    // arif8: system prompt raksasa + riwayat dibuang, hanya user
+    // terakhir (pola shim GPA-Multi, exact-reply terbukti).
+    let huge_system = "aturan agent ".repeat(2000);
     let messages = vec![
-      json!({"role": "system", "content": "jawab singkat"}),
-      json!({"role": "user", "content": [{"type": "text", "text": "halo"}]}),
+      json!({"role": "system", "content": huge_system}),
+      json!({"role": "user", "content": "pertanyaan lama"}),
+      json!({"role": "assistant", "content": "jawaban lama"}),
+      json!({"role": "user", "content": [{"type": "text", "text": "Balas persis: hermes-ok"}]}),
     ];
     let prompt = flatten_messages(&messages).unwrap();
-    assert!(prompt.contains("[System]\njawab singkat"));
-    assert!(prompt.ends_with("halo"));
+    assert_eq!(prompt, "Balas persis: hermes-ok");
     assert!(flatten_messages(&[]).is_err());
+    assert!(flatten_messages(&[json!({"role": "system", "content": "x"})]).is_err());
+  }
+
+  #[test]
+  fn flatten_messages_keeps_tool_turn_after_last_user() {
+    let messages = vec![
+      json!({"role": "system", "content": "sys"}),
+      json!({"role": "user", "content": "cek file"}),
+      json!({"role": "assistant", "content": "memanggil tool"}),
+      json!({"role": "tool", "content": "isi file: ok"}),
+    ];
+    let prompt = flatten_messages(&messages).unwrap();
+    assert!(prompt.starts_with("cek file"));
+    assert!(prompt.contains("[Hasil tool]\nisi file: ok"));
+    assert!(!prompt.contains("sys"));
+  }
+
+  #[test]
+  fn cooldown_marks_account_unready_until_expiry() {
+    let now = 1_000_000u64;
+    assert_eq!(cooldown_remaining_ms(None, now), 0);
+    assert_eq!(cooldown_remaining_ms(Some(now + 60_000), now), 60_000);
+    assert_eq!(cooldown_remaining_ms(Some(now - 1), now), 0);
+    mark_account_cooldown("muse", "uuid-cooldown-test");
+    let until = cooldown_until("muse", "uuid-cooldown-test").unwrap();
+    assert!(until > now_ms());
+    let mut models = build_gateway_models(&[account("muse", "a")], &[]);
+    models[0].cooldown_until_ms = Some(now_ms() + 60_000);
+    assert!(models[0].cooling_down());
+    assert!(!models[0].ready());
+    models[0].cooldown_until_ms = Some(now_ms().saturating_sub(1));
+    assert!(!models[0].cooling_down());
+    assert!(models[0].ready());
+    clear_account_cooldown("muse", "uuid-cooldown-test");
+    assert!(cooldown_until("muse", "uuid-cooldown-test").is_none());
   }
 
   #[test]

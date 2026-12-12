@@ -278,3 +278,26 @@ approval forwarding, sessions, structured English errors. Stage 5
 Stage 6 (arif6): Video Factory queue + Flow quota scheduler + MCP video
 tools. Stage 7 (arif7): quota-aware layered 9Router combos + Magpie
 catalog registration + agent mapping export.
+
+## Stage 8 (arif8): last-user-message gateway + account cooldown
+
+Live finding on Arif's laptop (12 Dec 2026): `diehao/muse-2` timed
+out at 90s while `muse-auto` answered exact `muse-ok` in 28.4s via
+muse-1; Hermes CLI with `muse-auto` replied in 30s but off-target
+because Hermes' long system prompt was forwarded to the Muse
+account.
+
+- Chat completions now send only the last user message (plus any
+  assistant/tool messages after it, so agent tool turns stay
+  intact). System prompt and earlier history are dropped: the
+  per-account direct-chat thread is already stateful, and giant
+  agent system prompts made Muse accounts slow and off-target.
+  Same pattern as the GPA-Multi shim. Attachments are still parsed
+  from all messages; sessions/streaming/approval unchanged.
+- Default per-account timeout 300s -> 75s (healthy replies ~30s),
+  still overridable per request with `diehao_timeout_secs`.
+- A timed-out account enters a 300s cooldown: `ready` becomes
+  false (combo inject ordering skips it), `/v1/models` exposes
+  `cooldownUntilMs`, and direct requests fail fast with
+  `503 account_cooldown` so 9Router combo fallback moves to the
+  next account immediately. A successful reply clears cooldown.
