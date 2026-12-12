@@ -1689,6 +1689,13 @@ struct ParsedChat {
   async_mode: bool,
 }
 
+/// Parse request chat OpenAI. Field `tools`, `tool_choice`,
+/// `response_format`, `temperature`, dll SENGAJA tidak dibaca dan
+/// tidak diteruskan: akun Muse direct chat tidak punya OpenAI
+/// tool calling, dan definisi tools agent raksasa (Hermes/OpenBot)
+/// tidak boleh bocor ke prompt. Hanya messages (dipangkas
+/// flatten_messages), model, lampiran, sesi yang dipakai.
+/// Dikunci test parse_chat_request_ignores_tools.
 fn parse_chat_request(
   req: &Value,
   header_session: Option<String>,
@@ -1879,7 +1886,23 @@ async fn handle_chat_stream(
     .await;
   let _ = stream.flush().await;
 
-  while let Some(ev) = rx.recv().await {
+  // arif9: heartbeat SSE tiap 10 detik selama akun berpikir.
+  // Balasan Muse sehat 14-30 detik; tanpa byte apa pun klien
+  // agent (Hermes/OpenBot) dan perantara (9Router) bisa menganggap
+  // stream mati dan memutus di tengah. Komentar SSE ": ping"
+  // diabaikan parser OpenAI.
+  loop {
+    let ev = match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+      Ok(Some(ev)) => ev,
+      Ok(None) => break,
+      Err(_) => {
+        if stream.write_all(b": ping\n\n").await.is_err() {
+          break;
+        }
+        let _ = stream.flush().await;
+        continue;
+      }
+    };
     let ty = ev.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let out = if ty == "delta" {
       let content = ev.get("content").and_then(|v| v.as_str()).unwrap_or("");
@@ -2049,6 +2072,37 @@ mod tests {
     assert!(prompt.starts_with("cek file"));
     assert!(prompt.contains("[Hasil tool]\nisi file: ok"));
     assert!(!prompt.contains("sys"));
+  }
+
+  #[test]
+  fn parse_chat_request_ignores_tools() {
+    // arif9: Hermes mengirim definisi tools raksasa. Gateway tidak
+    // boleh meneruskannya ke akun Muse; prompt harus persis pesan
+    // user terakhir.
+    let huge_tools: Vec<Value> = (0..80)
+      .map(|i| {
+        json!({"type": "function", "function": {
+          "name": format!("tool_{i}"),
+          "description": "deskripsi tool ".repeat(200),
+          "parameters": {"type": "object", "properties": {}}
+        }})
+      })
+      .collect();
+    let req = json!({
+      "model": "muse-1",
+      "stream": true,
+      "tools": huge_tools,
+      "tool_choice": "auto",
+      "response_format": {"type": "json_object"},
+      "messages": [
+        {"role": "system", "content": "aturan agent ".repeat(2000)},
+        {"role": "user", "content": "Balas persis: hermes-ok"}
+      ]
+    });
+    let parsed = parse_chat_request(&req, None, None).unwrap();
+    assert_eq!(parsed.prompt, "Balas persis: hermes-ok");
+    assert!(!parsed.prompt.contains("tool_"));
+    assert_eq!(parsed.model, "muse-1");
   }
 
   #[test]

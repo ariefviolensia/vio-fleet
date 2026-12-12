@@ -301,3 +301,19 @@ account.
   `cooldownUntilMs`, and direct requests fail fast with
   `503 account_cooldown` so 9Router combo fallback moves to the
   next account immediately. A successful reply clears cooldown.
+
+## Stage 9 (arif9): SSE heartbeat + tools locked out of prompt
+
+Live finding on Arif's laptop (12 Dec 2026): Hermes CLI exact
+`hermes-ok` via `--provider 9router -m muse-auto` passes on arif8
+(API latency 13.9s in Hermes log, 30s wall including Hermes
+startup). The earlier empty replies were an undefined Hermes
+`custom` provider (ambiguous Magpie/9Router path), not the
+gateway: `parse_chat_request` never read `tools`/`tool_choice`.
+
+- SSE streaming now sends a `: ping` heartbeat comment every 10s
+  while the account thinks (healthy replies take 14-30s), so
+  agent clients and 9Router do not treat the stream as dead.
+- New unit test locks the contract: a request with 80 giant tool
+  definitions still produces a prompt that is exactly the last
+  user message.
