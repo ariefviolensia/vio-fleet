@@ -1119,7 +1119,7 @@ pub async fn ask_account_ex(
       &opts,
       GatewayError::Classified {
         status: 503,
-        code: "account_cooldown".to_string(),
+        code: "account_cooldown",
         message: format!(
           "account {} timed out recently and is cooling down for {} more seconds; routing should use another account",
           target.model, secs
