@@ -44,3 +44,8 @@ backups/
 gateway-token*
 *token*.txt
 dist-artifact/
+.workbuddy/
+.pro-overlay/
+src-tauri/src/extensions_local/
+src-tauri/capabilities/extensions-local.json
+src/extensions/local/

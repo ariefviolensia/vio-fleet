@@ -7,7 +7,7 @@ per-account models (`muse-1`..`muse-10`, `gemini-1`..N, `m365-1`..N)
 so other AI agents can call them through 9Router, Magpie, Hermes, or
 OpenBot.
 
-Fork additions through stage 3 (v0.7.1-arif3):
+Fork additions (v0.8.0-arif10, upstream Diehao v0.8.0 86049d6 merged into arif9):
 
 1. Local OpenAI-compatible account gateway on `127.0.0.1:19733`
    (`/v1/models`, `/v1/chat/completions`, Bearer token required,

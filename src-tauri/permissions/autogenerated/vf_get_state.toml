@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vf-get-state"
+description = "Enables the vf_get_state command without any pre-configured scope."
+commands.allow = ["vf_get_state"]
+
+[[permission]]
+identifier = "deny-vf-get-state"
+description = "Denies the vf_get_state command without any pre-configured scope."
+commands.deny = ["vf_get_state"]
