@@ -833,6 +833,7 @@ pub struct AppSettings {
   pub local_mcp: LocalMcpServerConfig,
   #[serde(default)]
   pub account_gateway: AccountGatewayConfig,
+  #[serde(default)]
   pub local_gateway: LocalGatewayConfig,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub provider_order: Vec<String>,
