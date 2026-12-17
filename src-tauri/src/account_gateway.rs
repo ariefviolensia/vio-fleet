@@ -845,6 +845,7 @@ pub fn parse_attachments(messages: &[Value]) -> Result<Vec<DirectUploadAttachmen
             size: b64.len() * 3 / 4,
             data_base64: b64,
             local_path: None,
+            extracted_text: None,
           }
         }
         "file" => {
@@ -862,6 +863,7 @@ pub fn parse_attachments(messages: &[Value]) -> Result<Vec<DirectUploadAttachmen
             size: b64.len() * 3 / 4,
             data_base64: b64,
             local_path: None,
+            extracted_text: None,
           }
         }
         "input_audio" => {
@@ -877,6 +879,7 @@ pub fn parse_attachments(messages: &[Value]) -> Result<Vec<DirectUploadAttachmen
             size: b64.len() * 3 / 4,
             data_base64: b64,
             local_path: None,
+            extracted_text: None,
           }
         }
         _ => continue,
