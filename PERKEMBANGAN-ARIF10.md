@@ -20,3 +20,10 @@ Upgrade polos ke bawaan menghilangkan jalur gateway itu; selalu merge, jangan ti
 - Build fix: DirectUploadAttachment field baru `extracted_text: None` 3 titik account_gateway.rs.
 - Portable laptop JADI: `C:\Users\defaultuser0\vio-fleet-arif11\Diehao-Arif-portable-arif11.exe` 58.102.272 byte SHA-256 `7BB2EF790E3A167304AAB08D4D1EA352EA3FB22788E9A39D93EE146D29E3492D`, Tauri --no-bundle TAURI:0 33m38s, tes proses hidup tanpa koneksi 1420. UI visual klik Arif.
 - GPA laptop tetap 10/10 akun ready (arif9 gateway), daemon 2/4. Tes gateway arif11 bergantian + fitur satu-satu visual belum, menunggu jendela arif9 berhenti.
+
+## Update 17 Des 2026 siang WIB
+- APK arif10 AMAN: Arif konfirmasi dan mengetik dari arif10 di Poco, tes HP pertama lulus.
+- Pembuktian layar laptop: YouTube dibuka lewat GPA Brave (bukti-vio-gpa.png SHA-256 8634b729…b18fd), panel GPA Status Login Vio siap 9/10 daemon 2/4 (bukti-gpa-status-login.png SHA-256 52a8cbe9…f604).
+- RDP laptop Tailscale konek dari Poco Android, firewall 3389 hanya subnet Tailscale.
+- 9Router 20128 listen, dispatch muse-auto berhasil balasan vio-gpa-ok; menetap sesudah restart belum terbukti.
+- GPA daemon 4/4 jalan login 2/4 (Gemini+Muse), M365+Claude Web login manual Arif.
