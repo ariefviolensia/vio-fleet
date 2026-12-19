@@ -3679,6 +3679,10 @@ impl SessionManager {
         }
       }
     }
+    // Tab Hub menyembunyikan webview akun, jadi cabang di atas menaikkan
+    // manager ke depan dan akan mengubur Hub. Kembalikan Hub ke depan
+    // kalau dia memang sedang tampil; kalau tidak, ini tidak melakukan apa-apa.
+    crate::hub_tab::reapply_after_layout(app);
   }
 
   #[cfg(desktop)]

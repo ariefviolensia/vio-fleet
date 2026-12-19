@@ -183,6 +183,12 @@
     "allow-vf-mutate",
     "allow-vf-export",
     "allow-vf-ffmpeg-status",
-    "allow-stop-group-relay"
+    "allow-stop-group-relay",
+    "allow-hub-status",
+    "allow-hub-ensure",
+    "allow-hub-show",
+    "allow-hub-hide",
+    "allow-hub-reload",
+    "allow-hub-open-browser"
   ]
 }

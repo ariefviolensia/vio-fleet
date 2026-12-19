@@ -171,6 +171,12 @@ const APP_COMMANDS: &[&str] = &[
   "vf_export",
   "vf_ffmpeg_status",
   "stop_group_relay",
+  "hub_status",
+  "hub_ensure",
+  "hub_show",
+  "hub_hide",
+  "hub_reload",
+  "hub_open_browser",
 ];
 
 fn inject_local_build_env() {

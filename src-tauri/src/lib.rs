@@ -11,6 +11,7 @@ mod doc_extract;
 mod extensions;
 mod group_orchestrator;
 mod group_transport;
+mod hub_tab;
 #[cfg(desktop)]
 mod im_channel;
 #[cfg(desktop)]
@@ -98,6 +99,99 @@ async fn vf_export(app: AppHandle, webview: tauri::Webview, project_id: String) 
 async fn vf_ffmpeg_status(webview: tauri::Webview) -> Result<serde_json::Value, String> {
   vf_guard(&webview)?;
   Ok(video_factory::ffmpeg_status())
+}
+
+
+// Tab Hub Arif (arif11). Manager saja; webview Hub sendiri tidak punya
+// capability, jadi halaman Hub tidak bisa memanggil ini.
+fn hub_guard(webview: &tauri::Webview) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("Tab Hub hanya untuk halaman manager".to_string());
+  }
+  Ok(())
+}
+#[tauri::command]
+async fn hub_status(webview: tauri::Webview) -> Result<serde_json::Value, String> {
+  hub_guard(&webview)?;
+  tauri::async_runtime::spawn_blocking(|| hub_tab::status_json(&hub_tab::load_config()))
+    .await
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn hub_ensure(app: AppHandle, webview: tauri::Webview) -> Result<serde_json::Value, String> {
+  hub_guard(&webview)?;
+  let value = tauri::async_runtime::spawn_blocking(|| {
+    hub_tab::ensure_json(&hub_tab::load_config(), std::time::Duration::from_secs(30))
+  })
+  .await
+  .map_err(|e| e.to_string())?;
+  // Hub baru saja dinyalakan ulang: halaman lama di webview bisa masih
+  // memegang sesi yang sudah tidak dikenal server, jadi muat ulang sekali.
+  #[cfg(desktop)]
+  if value.get("started").and_then(|v| v.as_bool()) == Some(true) {
+    let _ = hub_tab::reload(&app);
+  }
+  #[cfg(not(desktop))]
+  let _ = &app;
+  Ok(value)
+}
+#[tauri::command]
+async fn hub_show(
+  app: AppHandle,
+  webview: tauri::Webview,
+  x: f64,
+  y: f64,
+  width: f64,
+  height: f64,
+  viewport_width: f64,
+  viewport_height: f64,
+) -> Result<(), String> {
+  hub_guard(&webview)?;
+  #[cfg(desktop)]
+  {
+    hub_tab::show(&app, x, y, width, height, viewport_width, viewport_height)
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (&app, x, y, width, height, viewport_width, viewport_height);
+    Err("Tab Hub hanya di desktop".to_string())
+  }
+}
+#[tauri::command]
+async fn hub_hide(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+  hub_guard(&webview)?;
+  #[cfg(desktop)]
+  hub_tab::hide(&app);
+  #[cfg(not(desktop))]
+  let _ = &app;
+  Ok(())
+}
+#[tauri::command]
+async fn hub_reload(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
+  hub_guard(&webview)?;
+  #[cfg(desktop)]
+  {
+    hub_tab::reload(&app)
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = &app;
+    Ok(())
+  }
+}
+#[tauri::command]
+async fn hub_open_browser(webview: tauri::Webview) -> Result<(), String> {
+  hub_guard(&webview)?;
+  // URL-nya dari config lokal, bukan dari frontend, jadi perintah ini tidak
+  // bisa dipakai membuka alamat sembarangan.
+  #[cfg(desktop)]
+  {
+    platform::open_external_browser(&hub_tab::load_config().url)
+  }
+  #[cfg(not(desktop))]
+  {
+    Err("Tab Hub hanya di desktop".to_string())
+  }
 }
 
 #[tauri::command]
@@ -3248,6 +3342,12 @@ fn try_forward_cue_callback_from_cli() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  // `--hub-ensure` / `--hub-status`: jalur start Hub yang sama dengan tab,
+  // tanpa membuka jendela. Sengaja sebelum single-instance, supaya uji dan
+  // autostart tetap jalan walau Diehao sedang terbuka.
+  if let Some(code) = hub_tab::run_cli_if_requested() {
+    std::process::exit(code);
+  }
   #[cfg(desktop)]
   if try_forward_cue_callback_from_cli() {
     return;
@@ -3452,6 +3552,15 @@ pub fn run() {
         });
       }
 
+      #[cfg(desktop)]
+      std::thread::spawn(|| {
+        // Arif membuka Diehao berarti Hub ikut siap, tanpa dia harus
+        // mengklik tab-nya dulu. Diam saja bila belum dikonfigurasi.
+        let cfg = hub_tab::load_config();
+        if cfg.folder.is_some() {
+          let _ = hub_tab::ensure_hub(&cfg, std::time::Duration::from_secs(45));
+        }
+      });
       let app_for_boot = app.handle().clone();
       let mgr_for_boot = Arc::clone(&session_mgr);
       #[cfg(desktop)]
@@ -3650,6 +3759,12 @@ pub fn run() {
       vf_mutate,
       vf_export,
       vf_ffmpeg_status,
+      hub_status,
+      hub_ensure,
+      hub_show,
+      hub_hide,
+      hub_reload,
+      hub_open_browser,
     ])
     .build(tauri::generate_context!())
     .expect("error while building tauri application")

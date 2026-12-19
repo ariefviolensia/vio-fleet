@@ -1,0 +1,7 @@
+{
+  "url": "http://127.0.0.1:8780",
+  "folder": "C:\\Users\\NAMA\\muse-team-hub",
+  "script": "hub.py",
+  "pythonw": "C:\\Users\\NAMA\\AppData\\Local\\Programs\\Python\\Python312\\pythonw.exe",
+  "args": ["--host", "127.0.0.1", "--port", "8780"]
+}

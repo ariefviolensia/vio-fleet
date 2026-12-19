@@ -1,4 +1,5 @@
 import type { ManagerSnapshot } from "../types";
+import { arifHubExtension } from "./arif-hub";
 
 export interface DesktopExtensionHost {
   rerender(): void;
@@ -104,7 +105,10 @@ const localModules = import.meta.glob<LocalExtensionModule>("./local/index.ts", 
   eager: true,
 });
 
-const loadedExtensions: DesktopExtension[] = [];
+// Extension bawaan fork Arif. Sengaja di sini, bukan di ./local yang
+// di-gitignore, supaya tab Hub ikut ter-commit dan tidak hilang saat
+// source disalin ke mesin build.
+const loadedExtensions: DesktopExtension[] = [arifHubExtension];
 for (const mod of Object.values(localModules)) {
   if (Array.isArray(mod.extensions)) {
     loadedExtensions.push(...mod.extensions);
