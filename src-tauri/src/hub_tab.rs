@@ -553,9 +553,13 @@ mod tests {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    assert_eq!(
-      probe(&format!("http://127.0.0.1:{port}"), Duration::from_secs(2)),
-      Probe::Down
+    // Runner Windows GitHub membuang SYN ke port kosong, jadi jawabannya
+    // timeout, bukan connection refused (run 50492444158). ensure_hub
+    // memang memperlakukan Down dan Unreachable sama: coba nyalakan.
+    let hasil = probe(&format!("http://127.0.0.1:{port}"), Duration::from_secs(2));
+    assert!(
+      matches!(hasil, Probe::Down | Probe::Unreachable(_)),
+      "{hasil:?}"
     );
   }
 
