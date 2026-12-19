@@ -7304,9 +7304,11 @@ function renderUpdateModal(): string {
   } else if (res) {
     const noteText = res.releaseNotes.trim();
     if (hasUpdate) {
-      bodyHtml += `<div class="update-notes">${escapeHtml(noteText || t("包含稳定性改进与问题修复。"))}</div>`;
-      if (!res.downloadUrl) {
-        bodyHtml += `<div class="modal-desc">${tHtml("当前发布尚未包含本平台自动安装包，请点击「发布页」手动下载。")}</div>`;
+      bodyHtml += `<div class="update-notes">${escapeHtml(noteText || "Rilis exe Arif dari GitHub.")}</div>`;
+      if (res.downloadUrl) {
+        // Fork Arif tidak memasang apa pun sendiri: exe yang jalan memegang
+        // gateway 19733, dan menukarnya keputusan Arif sesudah uji berdampingan.
+        bodyHtml += `<div class="modal-desc">Tombol di bawah cuma mengunduh exe baru ke Downloads/Diehao-Arif-update sesudah SHA-256-nya cocok dengan SHA256SUMS.txt. Exe yang jalan tidak diganti, aplikasi tidak ditutup, gateway tetap hidup.</div>`;
       }
     } else {
       bodyHtml += `<div class="modal-desc">${escapeHtml(noteText || t("当前已是最新版本。"))}</div>`;
@@ -7351,13 +7353,7 @@ function renderUpdateModal(): string {
     updateState.outcomeStatus === "restarting";
   const primaryBtn = canInstall
     ? `<button id="update-install-btn" class="btn primary" type="button" ${disablePrimary ? "disabled" : ""}>${
-        updateState.installing
-          ? t("更新中...")
-          : updateState.outcomeStatus === "needs_permission"
-            ? t("已授权，继续安装")
-            : snapshot?.platform === "ios"
-              ? t("前往下载 IPA")
-              : t("立即下载并更新")
+        updateState.installing ? "Mengunduh…" : "Unduh exe baru (tidak menimpa yang jalan)"
       }</button>`
     : `<button id="update-recheck-btn" class="btn primary" type="button" ${disablePrimary ? "disabled" : ""}>${
         updateState.checking ? t("检查中...") : t("重新检查")

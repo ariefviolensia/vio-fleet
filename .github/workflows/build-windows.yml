@@ -36,6 +36,14 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      # Logika update dan tab Hub diuji sebelum exe-nya dibuild: rilis baru,
+      # hash salah ditolak, belum ada rilis, tag upstream bukan update.
+      # dist/ harus ada lebih dulu karena tauri menanamkannya saat compile.
+      - name: Test logika update + tab Hub
+        run: |
+          npm run build
+          cargo test --manifest-path src-tauri/Cargo.toml --lib -- updater::tests hub_tab::tests
+
       # Tauri build (bukan cargo polos): UI tertanam di exe, bukan mode dev
       # yang menunjuk localhost:1420.
       - name: Build portable exe (UI tertanam)

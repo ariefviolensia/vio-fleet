@@ -1,49 +1,37 @@
+// Cek update fork Arif (arif11).
+//
+// Updater bawaan upstream menunjuk repo ldjx7 dan, di Windows, menjalankan
+// installer unduhannya lalu keluar. Buat fork ini dua-duanya salah: exe
+// upstream tidak punya fitur Arif (gateway Vio, GPA, tab Hub), dan mengganti
+// exe yang sedang jalan akan mematikan gateway 19733 di tengah kerja.
+//
+// Jadi jalur yang ada dipakai ulang (command, modal, progress-nya sama),
+// tapi sumber dan ujungnya diganti:
+//   1. Sumber hanya GitHub Release publik ariefviolensia/vio-fleet bertag
+//      `exe-v*`, tanpa token. Rilis lama `v0.7.1-arif9` dan tag upstream
+//      tidak ikut, karena isinya bukan exe arif11.
+//   2. Belum ada rilis `exe-v*` dikatakan terus terang, bukan "sudah terbaru".
+//   3. Unduhan wajib cocok SHA-256 dari SHA256SUMS.txt rilis yang sama.
+//      Hash tidak ada atau tidak cocok berarti file dibuang, bukan dipasang.
+//   4. Hasilnya exe berversi di Downloads/Diehao-Arif-update/. Exe yang
+//      jalan tidak disentuh, aplikasi tidak keluar, tidak ada yang dijalankan.
+//      Menukar exe tetap keputusan Arif sesudah uji berdampingan.
+
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cmp::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use tauri::AppHandle;
 #[cfg(desktop)]
 use tauri::Emitter;
 use url::Url;
 
-const LATEST_MANIFEST_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/releases/latest/download/latest.json";
-const GITHUB_LATEST_API_URL: &str =
-  "https://api.github.com/repos/ldjx7/multi-agent-account-manager/releases/latest";
-const RELEASES_PAGE_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/releases";
-const RAW_SERVER_URL: &str = match option_env!("DIEHAO_SERVER_URL") {
-  Some(v) => v,
-  None => "",
-};
-
-fn is_allowed_http_loopback(url: &Url) -> bool {
-  url.scheme() == "http"
-    && url
-      .host_str()
-      .is_some_and(|h| h.eq_ignore_ascii_case("127.0.0.1") || h.eq_ignore_ascii_case("localhost"))
-}
-
-fn server_releases_url() -> Option<String> {
-  let clean = RAW_SERVER_URL.trim().trim_end_matches('/');
-  let parsed = Url::parse(clean).ok()?;
-  if parsed.scheme() == "https" || is_allowed_http_loopback(&parsed) {
-    Some(format!("{clean}/v1/releases/latest"))
-  } else {
-    None
-  }
-}
-
-fn is_allowed_server_host(host: &str) -> bool {
-  let clean = RAW_SERVER_URL.trim();
-  if clean.is_empty() {
-    return false;
-  }
-  Url::parse(clean)
-    .ok()
-    .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case(host)))
-    .unwrap_or(false)
-}
+const ARIF_REPO: &str = "ariefviolensia/vio-fleet";
+const ARIF_RELEASES_API_URL: &str =
+  "https://api.github.com/repos/ariefviolensia/vio-fleet/releases?per_page=30";
+const RELEASES_PAGE_URL: &str = "https://github.com/ariefviolensia/vio-fleet/releases";
+const ARIF_TAG_PREFIX: &str = "exe-v";
+const ARIF_PORTABLE_ASSET: &str = "Diehao-Arif-portable.exe";
+const ARIF_SUMS_ASSET: &str = "SHA256SUMS.txt";
 
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
@@ -52,10 +40,10 @@ struct UpdateLockGuard;
 impl UpdateLockGuard {
   fn try_acquire() -> Result<Self, String> {
     if UPDATE_IN_FLIGHT
-      .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+      .compare_exchange(false, true, AtomicOrdering::SeqCst, AtomicOrdering::SeqCst)
       .is_err()
     {
-      return Err("已有更新任务正在进行中".to_string());
+      return Err("Unduhan update lain masih berjalan.".to_string());
     }
     Ok(Self)
   }
@@ -63,7 +51,7 @@ impl UpdateLockGuard {
 
 impl Drop for UpdateLockGuard {
   fn drop(&mut self) {
-    UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
+    UPDATE_IN_FLIGHT.store(false, AtomicOrdering::SeqCst);
   }
 }
 
@@ -108,31 +96,7 @@ pub struct UpdateProgressEvent {
   pub message: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct LatestManifest {
-  version: String,
-  #[serde(default)]
-  notes: String,
-  #[serde(default)]
-  pub_date: Option<String>,
-  #[serde(default)]
-  release_page_url: Option<String>,
-  #[serde(default)]
-  platforms: HashMap<String, LatestPlatformAsset>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LatestPlatformAsset {
-  url: String,
-  #[serde(default)]
-  sha256: Option<String>,
-  #[serde(default)]
-  filename: Option<String>,
-  #[serde(default)]
-  size: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubRelease {
   tag_name: String,
   #[serde(default)]
@@ -142,72 +106,192 @@ struct GithubRelease {
   #[serde(default)]
   html_url: Option<String>,
   #[serde(default)]
+  draft: bool,
+  #[serde(default)]
+  prerelease: bool,
+  #[serde(default)]
   assets: Vec<GithubAsset>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubAsset {
   name: String,
   browser_download_url: String,
   size: u64,
-  #[serde(default)]
-  digest: Option<String>,
 }
 
 fn clean_version(raw: &str) -> &str {
   raw.trim().trim_start_matches(['v', 'V'])
 }
 
+/// `exe-v0.9.0-arif12` -> `0.9.0-arif12`. Tag lain bukan rilis exe Arif.
+fn arif_release_version(tag: &str) -> Option<String> {
+  let version = tag.trim().strip_prefix(ARIF_TAG_PREFIX)?.trim();
+  if version.is_empty() {
+    return None;
+  }
+  Some(version.to_string())
+}
+
 #[derive(Debug, Eq, PartialEq)]
 struct ParsedVersion {
   nums: Vec<u64>,
-  is_prerelease: bool,
+  suffix: String,
 }
 
 fn parse_version(raw: &str) -> ParsedVersion {
   let no_prefix = clean_version(raw);
   let no_build = no_prefix.split('+').next().unwrap_or(no_prefix);
-  let (core, is_prerelease) = match no_build.split_once('-') {
-    Some((c, pre)) => (c, !pre.trim().is_empty()),
-    None => (no_build, false),
+  let (core, suffix) = match no_build.split_once('-') {
+    Some((c, pre)) => (c, pre.trim().to_string()),
+    None => (no_build, String::new()),
   };
   let nums = core
     .split('.')
     .map(|seg| seg.trim().parse::<u64>().unwrap_or(0))
     .collect();
-  ParsedVersion { nums, is_prerelease }
+  ParsedVersion { nums, suffix }
+}
+
+/// Bandingkan akhiran seperti `arif9` lawan `arif11`: potongan huruf dan
+/// angka bergantian, angka dibandingkan sebagai angka. Urutan huruf polos
+/// akan bilang arif9 lebih baru dari arif11, dan semver upstream menganggap
+/// semua `-arifN` sama-sama prerelease, jadi arif12 tidak akan pernah
+/// terlihat sebagai update dari arif11.
+fn compare_suffix(a: &str, b: &str) -> Ordering {
+  let chunks = |s: &str| -> Vec<(bool, String)> {
+    let mut out: Vec<(bool, String)> = Vec::new();
+    for ch in s.chars() {
+      let digit = ch.is_ascii_digit();
+      match out.last_mut() {
+        Some((last_digit, text)) if *last_digit == digit => text.push(ch),
+        _ => out.push((digit, ch.to_string())),
+      }
+    }
+    out
+  };
+  let (left, right) = (chunks(a), chunks(b));
+  for i in 0..left.len().max(right.len()) {
+    let (Some(l), Some(r)) = (left.get(i), right.get(i)) else {
+      return left.len().cmp(&right.len());
+    };
+    let order = if l.0 && r.0 {
+      l.1
+        .parse::<u64>()
+        .unwrap_or(0)
+        .cmp(&r.1.parse::<u64>().unwrap_or(0))
+    } else {
+      l.1.cmp(&r.1)
+    };
+    if order != Ordering::Equal {
+      return order;
+    }
+  }
+  Ordering::Equal
+}
+
+fn compare_versions(a: &str, b: &str) -> Ordering {
+  let (left, right) = (parse_version(a), parse_version(b));
+  for i in 0..left.nums.len().max(right.nums.len()) {
+    let order = left
+      .nums
+      .get(i)
+      .unwrap_or(&0)
+      .cmp(right.nums.get(i).unwrap_or(&0));
+    if order != Ordering::Equal {
+      return order;
+    }
+  }
+  match (left.suffix.is_empty(), right.suffix.is_empty()) {
+    (true, true) => Ordering::Equal,
+    // Tanpa akhiran berarti rilis penuh, lebih baru dari akhiran apa pun.
+    (true, false) => Ordering::Greater,
+    (false, true) => Ordering::Less,
+    (false, false) => compare_suffix(&left.suffix, &right.suffix),
+  }
 }
 
 fn is_newer_version(current: &str, latest: &str) -> bool {
-  let c = parse_version(current);
-  let l = parse_version(latest);
-  let max_len = c.nums.len().max(l.nums.len());
-  for i in 0..max_len {
-    let cv = *c.nums.get(i).unwrap_or(&0);
-    let lv = *l.nums.get(i).unwrap_or(&0);
-    if lv != cv {
-      return lv > cv;
+  compare_versions(latest, current) == Ordering::Greater
+}
+
+/// Rilis exe Arif paling baru menurut versi, bukan menurut urutan API.
+/// Draft dan prerelease dilewati: yang belum Arif terbitkan belum jadi update.
+fn pick_latest_arif_release(releases: &[GithubRelease]) -> Option<(&GithubRelease, String)> {
+  releases
+    .iter()
+    .filter(|r| !r.draft && !r.prerelease)
+    .filter_map(|r| arif_release_version(&r.tag_name).map(|v| (r, v)))
+    .max_by(|a, b| compare_versions(&a.1, &b.1))
+}
+
+fn portable_asset(release: &GithubRelease) -> Option<&GithubAsset> {
+  release
+    .assets
+    .iter()
+    .find(|a| a.name.eq_ignore_ascii_case(ARIF_PORTABLE_ASSET))
+}
+
+fn sums_asset(release: &GithubRelease) -> Option<&GithubAsset> {
+  release
+    .assets
+    .iter()
+    .find(|a| a.name.eq_ignore_ascii_case(ARIF_SUMS_ASSET))
+}
+
+fn is_sha256_hex(raw: &str) -> bool {
+  raw.len() == 64 && raw.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Baris SHA256SUMS.txt dari CI: `<hash>  <nama>  <byte> bytes`.
+/// Nama harus persis sama, supaya hash installer NSIS tidak tertukar
+/// dipakai untuk portable.
+fn sha256_from_sums(sums: &str, filename: &str) -> Option<String> {
+  for line in sums.lines() {
+    let mut parts = line.split_whitespace();
+    let (Some(hash), Some(name)) = (parts.next(), parts.next()) else {
+      continue;
+    };
+    if name.trim_start_matches('*').eq_ignore_ascii_case(filename) && is_sha256_hex(hash) {
+      return Some(hash.to_ascii_lowercase());
     }
   }
-  c.is_prerelease && !l.is_prerelease
+  None
 }
 
-fn is_allowed_github_host(host: &str) -> bool {
-  let lower = host.to_ascii_lowercase();
-  lower == "github.com"
-    || lower.ends_with(".github.com")
-    || lower == "githubusercontent.com"
-    || lower.ends_with(".githubusercontent.com")
-}
-
-fn validate_download_url(raw: &str) -> Result<Url, String> {
-  let parsed = Url::parse(raw.trim()).map_err(|_| "无效的更新包下载地址".to_string())?;
-  if parsed.scheme() != "https" && !is_allowed_http_loopback(&parsed) {
-    return Err("仅允许通过 HTTPS 下载更新包".to_string());
+fn verify_sha256(actual: &str, expected: Option<&str>) -> Result<(), String> {
+  let Some(want) = expected
+    .map(|s| s.trim().to_ascii_lowercase())
+    .filter(|s| is_sha256_hex(s))
+  else {
+    return Err(
+      "SHA-256 dari SHA256SUMS.txt tidak ada, jadi unduhan ini tidak bisa dibuktikan utuh. \
+       File-nya dibuang, tidak dipasang."
+        .to_string(),
+    );
+  };
+  if actual.to_ascii_lowercase() != want {
+    return Err(
+      "SHA-256 unduhan tidak cocok dengan SHA256SUMS.txt rilisnya. File-nya dibuang, \
+       exe yang jalan tidak disentuh. Coba lagi nanti."
+        .to_string(),
+    );
   }
-  let host = parsed.host_str().ok_or_else(|| "更新地址缺少主机名".to_string())?;
-  if !is_allowed_github_host(host) && !is_allowed_server_host(host) {
-    return Err(format!("不支持的更新源主机: {host}"));
+  Ok(())
+}
+
+/// Hanya aset rilis repo Arif. Frontend yang salah atau dimodifikasi tidak
+/// bisa menyuruh aplikasi mengunduh exe upstream atau host lain.
+fn validate_download_url(raw: &str) -> Result<Url, String> {
+  let parsed = Url::parse(raw.trim()).map_err(|_| "Alamat unduhan tidak valid.".to_string())?;
+  let prefix = format!("/{ARIF_REPO}/releases/download/");
+  if parsed.scheme() != "https"
+    || parsed.host_str() != Some("github.com")
+    || !parsed.path().starts_with(&prefix)
+  {
+    return Err(format!(
+      "Unduhan ditolak: update hanya boleh datang dari rilis github.com/{ARIF_REPO}."
+    ));
   }
   Ok(parsed)
 }
@@ -237,78 +321,11 @@ fn sanitize_filename(raw: Option<&str>, fallback: &str) -> String {
   }
 }
 
-fn default_filename_for_platform(version: &str, url: &str) -> String {
-  let from_url = Url::parse(url)
-    .ok()
-    .and_then(|u| u.path_segments().and_then(|mut s| s.next_back().map(str::to_string)));
-  if let Some(name) = from_url {
-    if !name.trim().is_empty() {
-      return sanitize_filename(Some(&name), "update.bin");
-    }
-  }
-  let ver = clean_version(version);
-  match crate::platform::current_platform_name() {
-    "macos" => format!("account-manager-{ver}-macos.app.tar.gz"),
-    "windows" => format!("account-manager-{ver}-windows-setup.exe"),
-    "android" => format!("account-manager-{ver}-android.apk"),
-    "ios" => "account-manager-ios-unsigned.ipa".to_string(),
-    _ => format!("account-manager-{ver}.bin"),
-  }
-}
-
-fn select_github_asset<'a>(assets: &'a [GithubAsset], platform: &str) -> Option<&'a GithubAsset> {
-  match platform {
-    "macos" => assets
-      .iter()
-      .find(|a| a.name.to_ascii_lowercase().ends_with(".app.tar.gz"))
-      .or_else(|| {
-        assets
-          .iter()
-          .find(|a| a.name.to_ascii_lowercase().ends_with(".dmg"))
-      }),
-    "windows" => assets
-      .iter()
-      .find(|a| a.name.to_ascii_lowercase().ends_with("-setup.exe"))
-      .or_else(|| {
-        assets
-          .iter()
-          .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
-      }),
-    "android" => assets
-      .iter()
-      .find(|a| a.name.to_ascii_lowercase().ends_with("-release.apk"))
-      .or_else(|| {
-        assets
-          .iter()
-          .find(|a| a.name.to_ascii_lowercase().ends_with(".apk"))
-      }),
-    "ios" => assets
-      .iter()
-      .find(|a| a.name.to_ascii_lowercase().ends_with("-ios-unsigned.ipa"))
-      .or_else(|| {
-        assets
-          .iter()
-          .find(|a| a.name.to_ascii_lowercase().ends_with(".ipa"))
-      }),
-    _ => None,
-  }
-}
-
-fn extract_sha256_digest(raw: Option<&str>) -> Option<String> {
-  let clean = raw?.trim();
-  if clean.is_empty() {
-    return None;
-  }
-  let hex = clean
-    .strip_prefix("sha256:")
-    .or_else(|| clean.strip_prefix("SHA256:"))
-    .unwrap_or(clean)
-    .trim();
-  if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-    Some(hex.to_ascii_lowercase())
-  } else {
-    None
-  }
+/// Nama file hasil unduhan membawa versinya, jadi exe baru dan exe yang
+/// jalan tidak akan pernah berebut nama yang sama.
+fn versioned_filename(version: &str) -> String {
+  let clean = sanitize_filename(Some(clean_version(version)), "baru");
+  format!("Diehao-Arif-portable-{clean}.exe")
 }
 
 fn build_http_client(user_agent: &str, timeout_secs: u64) -> Result<reqwest::Client, String> {
@@ -318,7 +335,7 @@ fn build_http_client(user_agent: &str, timeout_secs: u64) -> Result<reqwest::Cli
     .timeout(std::time::Duration::from_secs(timeout_secs))
     .redirect(reqwest::redirect::Policy::limited(10))
     .build()
-    .map_err(|e| format!("创建网络客户端失败: {e}"))
+    .map_err(|e| format!("Gagal menyiapkan koneksi: {e}"))
 }
 
 async fn fetch_text_with_status(
@@ -338,15 +355,15 @@ async fn fetch_text_with_status(
     let resp = req
       .send()
       .await
-      .map_err(|e| format!("检查更新网络请求失败: {e}"))?;
+      .map_err(|e| format!("Cek update gagal tersambung ke GitHub: {e}"))?;
     if resp.url().scheme() != "https" {
-      return Err("更新响应重定向到了非 HTTPS 地址".to_string());
+      return Err("GitHub mengalihkan cek update ke alamat bukan HTTPS, jadi dihentikan.".to_string());
     }
     let status = resp.status().as_u16();
     let body = resp
       .text()
       .await
-      .map_err(|e| format!("读取更新响应内容失败: {e}"))?;
+      .map_err(|e| format!("Jawaban GitHub gagal dibaca: {e}"))?;
     Ok((status, body))
   }
 
@@ -357,116 +374,145 @@ async fn fetch_text_with_status(
   }
 }
 
-fn manifest_to_update_result(
-  _app: &AppHandle,
-  current_version: &str,
-  platform_key: &str,
-  manifest: LatestManifest,
-) -> Option<UpdateCheckResult> {
-  let latest_version = clean_version(&manifest.version).to_string();
-  if latest_version.is_empty() {
-    return None;
+fn no_release_result(current_version: &str) -> UpdateCheckResult {
+  UpdateCheckResult {
+    current_version: current_version.to_string(),
+    latest_version: current_version.to_string(),
+    has_update: false,
+    release_notes: format!(
+      "Belum ada GitHub Release {ARIF_TAG_PREFIX}* di {ARIF_REPO}, jadi belum ada versi \
+       yang bisa dibandingkan atau diunduh. Versi yang jalan ini {current_version}. \
+       Artifact Actions bukan Release, dan rilis lama v0.7.1-arif9 lebih tua dari yang jalan."
+    ),
+    pub_date: None,
+    download_url: None,
+    sha256: None,
+    filename: None,
+    size: None,
+    release_page_url: RELEASES_PAGE_URL.to_string(),
   }
-  let asset = manifest.platforms.get(platform_key);
+}
+
+/// Bagian murninya, dipisah supaya bisa diuji dengan JSON contoh tanpa jaringan.
+/// `sums` adalah isi SHA256SUMS.txt kalau berhasil diambil.
+fn build_update_result(
+  current_version: &str,
+  platform: &str,
+  releases: &[GithubRelease],
+  sums: Option<&str>,
+) -> UpdateCheckResult {
+  let Some((release, latest_version)) = pick_latest_arif_release(releases) else {
+    return no_release_result(current_version);
+  };
   let has_update = is_newer_version(current_version, &latest_version);
-  Some(UpdateCheckResult {
+  let mut notes = release.body.clone().unwrap_or_default();
+  if !has_update {
+    notes = format!(
+      "Sudah versi rilis paling baru. Yang jalan {current_version}, rilis {ARIF_TAG_PREFIX}* \
+       paling baru {latest_version}."
+    );
+  }
+
+  let mut download_url = None;
+  let mut sha256 = None;
+  let mut filename = None;
+  let mut size = None;
+  if has_update {
+    match (platform, portable_asset(release)) {
+      ("windows", Some(asset)) => {
+        match sums.and_then(|text| sha256_from_sums(text, &asset.name)) {
+          Some(hash) => {
+            download_url = Some(asset.browser_download_url.clone());
+            sha256 = Some(hash);
+            filename = Some(versioned_filename(&latest_version));
+            size = Some(asset.size);
+          }
+          None => notes = format!(
+            "{notes}\n\nUnduhan tidak ditawarkan: SHA256SUMS.txt rilis ini tidak ada atau \
+             tidak memuat {}. Tanpa hash, exe-nya tidak bisa dibuktikan utuh.",
+            asset.name
+          ),
+        }
+      }
+      ("windows", None) => {
+        notes = format!(
+          "{notes}\n\nRilis ini belum memuat {ARIF_PORTABLE_ASSET}, jadi tidak ada yang diunduh dari sini."
+        )
+      }
+      _ => {
+        notes = format!(
+          "{notes}\n\nRilis {ARIF_TAG_PREFIX}* isinya exe Windows saja; di platform ini tidak ada paketnya."
+        )
+      }
+    }
+  }
+
+  UpdateCheckResult {
     current_version: current_version.to_string(),
     latest_version,
     has_update,
-    release_notes: manifest.notes,
-    pub_date: manifest.pub_date,
-    download_url: asset.map(|a| a.url.clone()),
-    sha256: asset.and_then(|a| extract_sha256_digest(a.sha256.as_deref())),
-    filename: asset.and_then(|a| a.filename.clone()),
-    size: asset.and_then(|a| a.size),
-    release_page_url: manifest
-      .release_page_url
+    release_notes: notes,
+    pub_date: release.published_at.clone(),
+    download_url,
+    sha256,
+    filename,
+    size,
+    release_page_url: release
+      .html_url
+      .clone()
       .unwrap_or_else(|| RELEASES_PAGE_URL.to_string()),
-  })
+  }
 }
 
 pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, String> {
   let current_version = app.package_info().version.to_string();
-  let platform_key = crate::platform::current_platform_name();
-  let user_agent = format!("multi-agent-account-manager/{current_version}");
+  let platform = crate::platform::current_platform_name();
+  let user_agent = format!("diehao-arif/{current_version}");
 
-  if let Some(srv_url) = server_releases_url() {
-    if let Ok((200..=299, body)) =
-      fetch_text_with_status(app, &srv_url, &user_agent, Some("application/json")).await
-    {
-      if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
-        let manifest_val = val.get("manifest").cloned().unwrap_or(val);
-        if let Ok(manifest) = serde_json::from_value::<LatestManifest>(manifest_val) {
-          if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest)
-          {
-            return Ok(res);
+  // Repo publik, jadi tanpa token. Batas anonim GitHub 60 permintaan per jam
+  // per IP; cek otomatis aplikasi ini paling sering setengah jam sekali.
+  let (status, body) = fetch_text_with_status(
+    app,
+    ARIF_RELEASES_API_URL,
+    &user_agent,
+    Some("application/vnd.github+json"),
+  )
+  .await?;
+  if status == 404 {
+    return Ok(no_release_result(&current_version));
+  }
+  if status == 403 || status == 429 {
+    return Err(
+      "GitHub sedang membatasi permintaan anonim dari jaringan ini (HTTP 403/429). \
+       Coba lagi beberapa menit lagi; ini bukan tanda tidak ada update."
+        .to_string(),
+    );
+  }
+  if !(200..=299).contains(&status) {
+    return Err(format!("Cek update gagal: GitHub API menjawab HTTP {status}."));
+  }
+  let releases: Vec<GithubRelease> =
+    serde_json::from_str(&body).map_err(|e| format!("Daftar rilis GitHub gagal dibaca: {e}"))?;
+
+  // SHA256SUMS cuma diambil kalau memang ada versi lebih baru yang bisa
+  // diunduh di sini, supaya cek rutin tidak boros permintaan.
+  let mut sums = None;
+  if platform == "windows" {
+    if let Some((release, latest)) = pick_latest_arif_release(&releases) {
+      if is_newer_version(&current_version, &latest) {
+        if let Some(asset) = sums_asset(release) {
+          if let Ok(url) = validate_download_url(&asset.browser_download_url) {
+            if let Ok((200..=299, text)) =
+              fetch_text_with_status(app, url.as_str(), &user_agent, None).await
+            {
+              sums = Some(text);
+            }
           }
         }
       }
     }
   }
-
-  if let Ok((200..=299, body)) =
-    fetch_text_with_status(app, LATEST_MANIFEST_URL, &user_agent, Some("application/json")).await
-  {
-    if let Ok(manifest) = serde_json::from_str::<LatestManifest>(&body) {
-      if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest) {
-        return Ok(res);
-      }
-    }
-  }
-
-  let (status, body) = fetch_text_with_status(
-    app,
-    GITHUB_LATEST_API_URL,
-    &user_agent,
-    Some("application/vnd.github+json"),
-  )
-  .await?;
-
-  if status == 404 {
-    return Ok(UpdateCheckResult {
-      current_version: current_version.clone(),
-      latest_version: current_version,
-      has_update: false,
-      release_notes: "当前仓库尚未发布任何 GitHub Release 版本。".to_string(),
-      pub_date: None,
-      download_url: None,
-      sha256: None,
-      filename: None,
-      size: None,
-      release_page_url: RELEASES_PAGE_URL.to_string(),
-    });
-  }
-
-  if !(200..=299).contains(&status) {
-    return Err(format!("检查更新失败（GitHub API HTTP {status}）"));
-  }
-
-  let release: GithubRelease =
-    serde_json::from_str(&body).map_err(|e| format!("解析更新信息失败: {e}"))?;
-  let latest_version = clean_version(&release.tag_name).to_string();
-  let has_update = is_newer_version(&current_version, &latest_version);
-  let asset = select_github_asset(&release.assets, platform_key);
-
-  Ok(UpdateCheckResult {
-    current_version: current_version.clone(),
-    latest_version: if latest_version.is_empty() {
-      current_version
-    } else {
-      latest_version
-    },
-    has_update,
-    release_notes: release.body.unwrap_or_default(),
-    pub_date: release.published_at,
-    download_url: asset.map(|a| a.browser_download_url.clone()),
-    sha256: asset.and_then(|a| extract_sha256_digest(a.digest.as_deref())),
-    filename: asset.map(|a| a.name.clone()),
-    size: asset.map(|a| a.size),
-    release_page_url: release
-      .html_url
-      .unwrap_or_else(|| RELEASES_PAGE_URL.to_string()),
-  })
+  Ok(build_update_result(&current_version, platform, &releases, sums.as_deref()))
 }
 
 #[cfg(desktop)]
@@ -490,8 +536,24 @@ fn emit_progress(
   );
 }
 
+/// Folder yang jelas dan gampang Arif temukan, bukan cache tersembunyi.
+/// Kalau Downloads tidak ketemu, barulah cache aplikasi.
 #[cfg(desktop)]
-async fn download_to_updates_cache(
+fn update_download_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+  use tauri::Manager;
+  let root = app
+    .path()
+    .download_dir()
+    .or_else(|_| app.path().app_cache_dir())
+    .map_err(|e| format!("Folder unduhan tidak ketemu: {e}"))?;
+  let dir = root.join("Diehao-Arif-update");
+  std::fs::create_dir_all(&dir)
+    .map_err(|e| format!("Folder {} gagal dibuat: {e}", dir.display()))?;
+  Ok(dir)
+}
+
+#[cfg(desktop)]
+async fn download_verified(
   app: &AppHandle,
   url: &str,
   expected_sha256: Option<&str>,
@@ -500,80 +562,89 @@ async fn download_to_updates_cache(
 ) -> Result<(std::path::PathBuf, u64), String> {
   use sha2::{Digest, Sha256};
   use std::io::Write;
-  use tauri::Manager;
 
-  let cache_root = app
-    .path()
-    .app_cache_dir()
-    .map_err(|e| format!("获取缓存目录失败: {e}"))?;
-  let updates_dir = cache_root.join("updates");
-  std::fs::create_dir_all(&updates_dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
+  // Hash diperiksa sebelum satu byte pun diunduh: tanpa hash dari
+  // SHA256SUMS.txt, unduhannya memang tidak akan pernah bisa diterima.
+  let want = expected_sha256
+    .map(|s| s.trim().to_ascii_lowercase())
+    .filter(|s| is_sha256_hex(s))
+    .ok_or_else(|| {
+      "SHA-256 dari SHA256SUMS.txt tidak ada, jadi update ini tidak diunduh.".to_string()
+    })?;
 
-  let dest_path = updates_dir.join(filename);
-  let expected_hex = extract_sha256_digest(expected_sha256);
+  let dir = update_download_dir(app)?;
+  let dest_path = dir.join(filename);
 
-  if let Some(ref want) = expected_hex {
-    if dest_path.is_file() {
-      if let Ok(actual) = compute_file_sha256_hex(&dest_path) {
-        if actual == *want {
-          let len = std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
-          return Ok((dest_path, len));
-        }
+  // Exe yang sedang jalan tidak boleh jadi tujuan, walau namanya kebetulan sama.
+  if let Ok(current) = std::env::current_exe() {
+    let same = std::fs::canonicalize(&dest_path)
+      .ok()
+      .zip(std::fs::canonicalize(&current).ok())
+      .map(|(a, b)| a == b)
+      .unwrap_or(dest_path == current);
+    if same {
+      return Err(
+        "Tujuan unduhan ternyata exe yang sedang jalan, jadi dihentikan. \
+         Pindahkan exe ini keluar dari Downloads/Diehao-Arif-update dulu."
+          .to_string(),
+      );
+    }
+  }
+
+  if dest_path.is_file() {
+    if let Ok(actual) = compute_file_sha256_hex(&dest_path) {
+      if actual == want {
+        let len = std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+        return Ok((dest_path, len));
       }
     }
   }
 
-  let part_path = updates_dir.join(format!("{filename}.part"));
+  let part_path = dir.join(format!("{filename}.part"));
   let _ = std::fs::remove_file(&part_path);
-
-  emit_progress(app, "downloading", 0, None, Some(0), "正在连接下载服务器...");
+  emit_progress(app, "downloading", 0, None, Some(0), "Menyambung ke GitHub…");
 
   let client = build_http_client(user_agent, 600)?;
   let mut resp = client
     .get(url)
     .send()
     .await
-    .map_err(|e| format!("下载更新包失败: {e}"))?;
-
+    .map_err(|e| format!("Unduhan gagal tersambung: {e}"))?;
   if resp.url().scheme() != "https" {
-    return Err("下载响应重定向到了非 HTTPS 地址".to_string());
+    return Err("Unduhan dialihkan ke alamat bukan HTTPS, jadi dihentikan.".to_string());
   }
   if !resp.status().is_success() {
-    return Err(format!("下载更新包失败（HTTP {}）", resp.status().as_u16()));
+    return Err(format!("Unduhan gagal: GitHub menjawab HTTP {}.", resp.status().as_u16()));
   }
 
   let total = resp.content_length().filter(|&n| n > 0);
-  let mut file =
-    std::fs::File::create(&part_path).map_err(|e| format!("创建临时更新文件失败: {e}"))?;
+  let mut file = std::fs::File::create(&part_path)
+    .map_err(|e| format!("File sementara gagal dibuat: {e}"))?;
   let mut hasher = Sha256::new();
   let mut downloaded: u64 = 0;
   let mut last_emit = std::time::Instant::now();
   let mut last_percent: Option<u8> = None;
 
-  while let Some(chunk) = resp
-    .chunk()
-    .await
-    .map_err(|e| {
-      let _ = std::fs::remove_file(&part_path);
-      format!("读取下载数据失败: {e}")
-    })?
-  {
+  while let Some(chunk) = resp.chunk().await.map_err(|e| {
+    let _ = std::fs::remove_file(&part_path);
+    format!("Unduhan terputus di tengah: {e}")
+  })? {
     file.write_all(&chunk).map_err(|e| {
       let _ = std::fs::remove_file(&part_path);
-      format!("写入临时更新文件失败: {e}")
+      format!("Gagal menulis file sementara: {e}")
     })?;
     hasher.update(&chunk);
     downloaded = downloaded.saturating_add(chunk.len() as u64);
-
     let pct = total.map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
-    if last_emit.elapsed() >= std::time::Duration::from_millis(150) || (pct.is_some() && pct != last_percent) {
+    if last_emit.elapsed() >= std::time::Duration::from_millis(150)
+      || (pct.is_some() && pct != last_percent)
+    {
       last_emit = std::time::Instant::now();
       last_percent = pct;
-      emit_progress(app, "downloading", downloaded, total, pct, "正在下载更新包...");
+      emit_progress(app, "downloading", downloaded, total, pct, "Mengunduh exe baru…");
     }
   }
-
-  file.flush().map_err(|e| format!("刷新缓存失败: {e}"))?;
+  file.flush().map_err(|e| format!("Gagal menyelesaikan file: {e}"))?;
   drop(file);
 
   emit_progress(
@@ -582,15 +653,12 @@ async fn download_to_updates_cache(
     downloaded,
     total.or(Some(downloaded)),
     Some(100),
-    "正在校验更新包完整性...",
+    "Mencocokkan SHA-256 dengan SHA256SUMS.txt…",
   );
-
   let actual_hex = format!("{:x}", hasher.finalize());
-  if let Some(want) = expected_hex {
-    if actual_hex != want {
-      let _ = std::fs::remove_file(&part_path);
-      return Err("更新包 SHA-256 校验失败，请重试".to_string());
-    }
+  if let Err(err) = verify_sha256(&actual_hex, Some(&want)) {
+    let _ = std::fs::remove_file(&part_path);
+    return Err(err);
   }
 
   if dest_path.exists() {
@@ -598,22 +666,11 @@ async fn download_to_updates_cache(
   }
   std::fs::rename(&part_path, &dest_path).map_err(|e| {
     let _ = std::fs::remove_file(&part_path);
-    format!("保存更新包失败: {e}")
+    format!("Exe baru gagal disimpan: {e}")
   })?;
-
-  if let Ok(entries) = std::fs::read_dir(&updates_dir) {
-    for entry in entries.flatten() {
-      let p = entry.path();
-      if p != dest_path {
-        if p.is_dir() {
-          let _ = std::fs::remove_dir_all(&p);
-        } else {
-          let _ = std::fs::remove_file(&p);
-        }
-      }
-    }
-  }
-
+  // Upstream membersihkan sisa isi folder update di sini. Folder ini ada di
+  // Downloads Arif dan memuat exe versi lain yang mungkin masih dia butuhkan
+  // buat rollback, jadi tidak ada yang dihapus.
   Ok((dest_path, downloaded))
 }
 
@@ -635,253 +692,10 @@ fn compute_file_sha256_hex(path: &std::path::Path) -> Result<String, std::io::Er
   Ok(format!("{:x}", hasher.finalize()))
 }
 
-#[cfg(target_os = "macos")]
-fn find_current_app_bundle() -> Option<std::path::PathBuf> {
-  let exe = std::env::current_exe().ok()?;
-  let mut cur = exe.as_path();
-  while let Some(parent) = cur.parent() {
-    if parent
-      .extension()
-      .and_then(|s| s.to_str())
-      .map(|ext| ext.eq_ignore_ascii_case("app"))
-      .unwrap_or(false)
-    {
-      return Some(parent.to_path_buf());
-    }
-    cur = parent;
-  }
-  None
-}
-
-#[cfg(target_os = "macos")]
-fn has_write_permission(dir: &std::path::Path) -> bool {
-  let probe = dir.join(format!(".maam-write-probe-{}", std::process::id()));
-  match std::fs::OpenOptions::new()
-    .write(true)
-    .create_new(true)
-    .open(&probe)
-  {
-    Ok(_) => {
-      let _ = std::fs::remove_file(&probe);
-      true
-    }
-    Err(_) => false,
-  }
-}
-
-#[cfg(target_os = "macos")]
-async fn install_macos_update(
-  app: &AppHandle,
-  dest_path: &std::path::Path,
-  downloaded: u64,
-) -> Result<InstallUpdateOutcome, String> {
-  let lower_name = dest_path
-    .file_name()
-    .and_then(|n| n.to_str())
-    .unwrap_or("")
-    .to_ascii_lowercase();
-
-  if lower_name.ends_with(".dmg") {
-    open::that_detached(dest_path).map_err(|e| format!("打开 DMG 安装包失败: {e}"))?;
-    let msg = "已打开 DMG 镜像，请将应用拖入 Applications 完成覆盖安装";
-    emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
-    return Ok(InstallUpdateOutcome {
-      status: "installer_launched".to_string(),
-      message: msg.to_string(),
-    });
-  }
-
-  emit_progress(
-    app,
-    "installing",
-    downloaded,
-    Some(downloaded),
-    Some(100),
-    "正在解压新版本应用...",
-  );
-
-  let parent_dir = dest_path
-    .parent()
-    .ok_or_else(|| "更新包路径异常".to_string())?
-    .to_path_buf();
-  let extract_dir = parent_dir.join(format!(
-    "extract-{}",
-    std::time::SystemTime::now()
-      .duration_since(std::time::UNIX_EPOCH)
-      .map(|d| d.as_secs())
-      .unwrap_or(0)
-  ));
-  let archive_path = dest_path.to_path_buf();
-  let extract_dir_for_task = extract_dir.clone();
-
-  let extracted_app = tokio::task::spawn_blocking(move || -> Result<std::path::PathBuf, String> {
-    if extract_dir_for_task.exists() {
-      let _ = std::fs::remove_dir_all(&extract_dir_for_task);
-    }
-    std::fs::create_dir_all(&extract_dir_for_task)
-      .map_err(|e| format!("创建解压目录失败: {e}"))?;
-
-    let status = std::process::Command::new("/usr/bin/tar")
-      .arg("-xzf")
-      .arg(&archive_path)
-      .arg("-C")
-      .arg(&extract_dir_for_task)
-      .status()
-      .map_err(|e| format!("调用 tar 解压失败: {e}"))?;
-
-    if !status.success() {
-      return Err("解压更新压缩包失败".to_string());
-    }
-
-    let mut found_app = None;
-    for entry in std::fs::read_dir(&extract_dir_for_task)
-      .map_err(|e| format!("扫描解压目录失败: {e}"))?
-      .flatten()
-    {
-      let p = entry.path();
-      if p.is_dir()
-        && p
-          .extension()
-          .and_then(|s| s.to_str())
-          .map(|ext| ext.eq_ignore_ascii_case("app"))
-          .unwrap_or(false)
-      {
-        found_app = Some(p);
-        break;
-      }
-    }
-
-    let app_bundle = found_app.ok_or_else(|| "更新包中未找到 .app 应用目录".to_string())?;
-    let _ = std::process::Command::new("/usr/bin/xattr")
-      .args(["-dr", "com.apple.quarantine"])
-      .arg(&app_bundle)
-      .status();
-    Ok(app_bundle)
-  })
-  .await
-  .map_err(|e| format!("解压任务中断: {e}"))??;
-
-  let Some(current_app) = find_current_app_bundle() else {
-    open::that_detached(&extract_dir).map_err(|e| format!("打开新版本目录失败: {e}"))?;
-    let msg = "当前处于开发运行模式，已解压新版本到目录，请手动替换";
-    emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
-    return Ok(InstallUpdateOutcome {
-      status: "installer_launched".to_string(),
-      message: msg.to_string(),
-    });
-  };
-
-  let app_parent = current_app
-    .parent()
-    .ok_or_else(|| "无法定位当前应用所在目录".to_string())?;
-  if !has_write_permission(app_parent) {
-    open::that_detached(&extract_dir).map_err(|e| format!("打开新版本目录失败: {e}"))?;
-    let msg = "当前应用目录无写入权限，已打开新版本所在目录，请手动拖入替换";
-    emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
-    return Ok(InstallUpdateOutcome {
-      status: "installer_launched".to_string(),
-      message: msg.to_string(),
-    });
-  }
-
-  let swap_script = r#"pid="$1"
-src_app="$2"
-dst_app="$3"
-extract_dir="$4"
-i=0
-while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
-  sleep 0.1
-  i=$((i + 1))
-done
-backup="${dst_app}.maam-backup.$$"
-rm -rf "$backup" 2>/dev/null || true
-if [ -e "$dst_app" ]; then
-  mv "$dst_app" "$backup" || exit 1
-fi
-if mv "$src_app" "$dst_app"; then
-  rm -rf "$backup" "$extract_dir" 2>/dev/null || true
-  /usr/bin/xattr -dr com.apple.quarantine "$dst_app" 2>/dev/null || true
-  /usr/bin/open -n "$dst_app"
-else
-  if [ -e "$backup" ] && [ ! -e "$dst_app" ]; then
-    mv "$backup" "$dst_app" 2>/dev/null || true
-  fi
-  exit 1
-fi"#;
-
-  std::process::Command::new("/bin/sh")
-    .arg("-c")
-    .arg(swap_script)
-    .arg("_")
-    .arg(std::process::id().to_string())
-    .arg(&extracted_app)
-    .arg(&current_app)
-    .arg(&extract_dir)
-    .stdin(std::process::Stdio::null())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
-    .spawn()
-    .map_err(|e| format!("启动覆盖更新进程失败: {e}"))?;
-
-  let msg = "更新已就绪，正在重启应用...";
-  emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
-
-  let app_clone = app.clone();
-  tauri::async_runtime::spawn(async move {
-    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-    app_clone.exit(0);
-  });
-
-  Ok(InstallUpdateOutcome {
-    status: "restarting".to_string(),
-    message: msg.to_string(),
-  })
-}
-
-#[cfg(windows)]
-async fn install_windows_update(
-  app: &AppHandle,
-  dest_path: &std::path::Path,
-  downloaded: u64,
-) -> Result<InstallUpdateOutcome, String> {
-  let lower_name = dest_path
-    .file_name()
-    .and_then(|n| n.to_str())
-    .unwrap_or("")
-    .to_ascii_lowercase();
-  if !lower_name.ends_with(".exe") {
-    return Err("不支持的 Windows 安装包格式".to_string());
-  }
-
-  emit_progress(
-    app,
-    "installing",
-    downloaded,
-    Some(downloaded),
-    Some(100),
-    "正在启动安装程序...",
-  );
-
-  std::process::Command::new(dest_path)
-    .args(["/P", "/UPDATE", "/R"])
-    .spawn()
-    .map_err(|e| format!("启动安装程序失败: {e}"))?;
-
-  let msg = "已启动安装程序，正在退出并完成替换...";
-  emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
-
-  let app_clone = app.clone();
-  tauri::async_runtime::spawn(async move {
-    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-    app_clone.exit(0);
-  });
-
-  Ok(InstallUpdateOutcome {
-    status: "restarting".to_string(),
-    message: msg.to_string(),
-  })
-}
-
+/// Namanya peninggalan upstream dan dipertahankan supaya command serta
+/// capability-nya tidak berubah. Isinya sekarang unduh saja: tidak ada
+/// installer yang dijalankan, aplikasi tidak keluar, exe yang jalan dan
+/// gateway 19733 tidak disentuh.
 pub async fn download_and_install_update(
   app: &AppHandle,
   req: InstallUpdateRequest,
@@ -889,40 +703,24 @@ pub async fn download_and_install_update(
   let validated_url = validate_download_url(&req.download_url)?;
   let _guard = UpdateLockGuard::try_acquire()?;
   let current_version = app.package_info().version.to_string();
-  let user_agent = format!("multi-agent-account-manager/{current_version}");
-  let fallback_name = default_filename_for_platform(&req.version, validated_url.as_str());
-  let filename = sanitize_filename(req.filename.as_deref(), &fallback_name);
-
-  #[cfg(target_os = "android")]
-  {
-    let sha = extract_sha256_digest(req.sha256.as_deref());
-    let res = crate::platform::mobile::download_and_install_apk(
-      app,
-      validated_url.as_str(),
-      sha.as_deref(),
-      &filename,
-      &user_agent,
-    )
-    .await?;
-    Ok(InstallUpdateOutcome {
-      status: res.status,
-      message: res.message,
-    })
+  if !is_newer_version(&current_version, &req.version) {
+    return Err(format!(
+      "Versi {} tidak lebih baru dari yang jalan ({current_version}), jadi tidak diunduh.",
+      req.version
+    ));
   }
+  let user_agent = format!("diehao-arif/{current_version}");
+  let filename = sanitize_filename(req.filename.as_deref(), &versioned_filename(&req.version));
 
-  #[cfg(target_os = "ios")]
+  #[cfg(mobile)]
   {
-    let _ = (filename, user_agent);
-    crate::platform::mobile::open_external_url(app, validated_url.as_str()).await?;
-    Ok(InstallUpdateOutcome {
-      status: "installer_launched".to_string(),
-      message: "已在 Safari 打开新版 IPA 下载地址，下载后请通过自签工具覆盖安装".to_string(),
-    })
+    let _ = (filename, user_agent, validated_url);
+    Err("Rilis exe-v* isinya exe Windows saja; di HP tidak ada paketnya.".to_string())
   }
 
   #[cfg(desktop)]
   {
-    let (dest_path, downloaded) = match download_to_updates_cache(
+    let (dest_path, downloaded) = match download_verified(
       app,
       validated_url.as_str(),
       req.sha256.as_deref(),
@@ -937,38 +735,164 @@ pub async fn download_and_install_update(
         return Err(err);
       }
     };
-
-    #[cfg(target_os = "macos")]
-    {
-      match install_macos_update(app, &dest_path, downloaded).await {
-        Ok(outcome) => Ok(outcome),
-        Err(err) => {
-          emit_progress(app, "error", downloaded, Some(downloaded), None, &err);
-          Err(err)
-        }
-      }
+    let message = format!(
+      "Exe {} sudah diunduh dan SHA-256-nya cocok dengan SHA256SUMS.txt: {}\n\
+       Exe yang jalan tidak diganti dan gateway tetap hidup. Uji exe baru ini \
+       berdampingan dulu; arif9 dan arif11 jangan jalan bersamaan, dan \
+       menukar exe tetap langkah manual sesudah Arif yakin.",
+      req.version,
+      dest_path.display()
+    );
+    emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), &message);
+    if let Some(parent) = dest_path.parent() {
+      let _ = open::that_detached(parent);
     }
+    Ok(InstallUpdateOutcome {
+      status: "downloaded".to_string(),
+      message,
+    })
+  }
+}
 
-    #[cfg(windows)]
-    {
-      match install_windows_update(app, &dest_path, downloaded).await {
-        Ok(outcome) => Ok(outcome),
-        Err(err) => {
-          emit_progress(app, "error", downloaded, Some(downloaded), None, &err);
-          Err(err)
-        }
-      }
-    }
+#[cfg(test)]
+mod tests {
+  use super::*;
 
-    #[cfg(all(not(target_os = "macos"), not(windows)))]
-    {
-      open::that_detached(&dest_path).map_err(|e| format!("打开更新文件失败: {e}"))?;
-      let msg = "已下载更新包并打开文件";
-      emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
-      Ok(InstallUpdateOutcome {
-        status: "installer_launched".to_string(),
-        message: msg.to_string(),
-      })
+  const PORTABLE_HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const NSIS_HASH: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+  fn release(tag: &str, assets: serde_json::Value) -> GithubRelease {
+    serde_json::from_value(serde_json::json!({
+      "tag_name": tag,
+      "body": "catatan rilis",
+      "published_at": "2026-12-20T00:00:00Z",
+      "html_url": format!("https://github.com/ariefviolensia/vio-fleet/releases/tag/{tag}"),
+      "draft": false,
+      "prerelease": false,
+      "assets": assets,
+    }))
+    .unwrap()
+  }
+
+  fn exe_assets(tag: &str) -> serde_json::Value {
+    serde_json::json!([
+      {"name": "Diehao-Arif-portable.exe", "size": 58097152,
+       "browser_download_url": format!("https://github.com/ariefviolensia/vio-fleet/releases/download/{tag}/Diehao-Arif-portable.exe")},
+      {"name": "SHA256SUMS.txt", "size": 200,
+       "browser_download_url": format!("https://github.com/ariefviolensia/vio-fleet/releases/download/{tag}/SHA256SUMS.txt")},
+    ])
+  }
+
+  fn sums() -> String {
+    format!(
+      "{PORTABLE_HASH}  Diehao-Arif-portable.exe  58097152 bytes\n\
+       {NSIS_HASH}  Diehao-Arif_0.9.0_x64-setup.exe  40000000 bytes\n"
+    )
+  }
+
+  #[test]
+  fn arif_suffix_compares_as_number_not_text() {
+    assert!(is_newer_version("0.9.0-arif11", "0.9.0-arif12"));
+    assert!(is_newer_version("0.9.0-arif9", "0.9.0-arif11"));
+    assert!(!is_newer_version("0.9.0-arif11", "0.9.0-arif11"));
+    assert!(!is_newer_version("0.9.0-arif11", "0.7.1-arif9"));
+    assert!(is_newer_version("0.9.0-arif11", "0.10.0-arif1"));
+  }
+
+  #[test]
+  fn new_exe_release_offers_verified_portable() {
+    let releases = vec![
+      release("v0.7.1-arif9", exe_assets("v0.7.1-arif9")),
+      release("exe-v0.9.0-arif12", exe_assets("exe-v0.9.0-arif12")),
+      release("exe-v0.9.0-arif11", exe_assets("exe-v0.9.0-arif11")),
+    ];
+    let res = build_update_result("0.9.0-arif11", "windows", &releases, Some(&sums()));
+    assert!(res.has_update);
+    assert_eq!(res.latest_version, "0.9.0-arif12");
+    assert_eq!(res.sha256.as_deref(), Some(PORTABLE_HASH));
+    assert_eq!(res.filename.as_deref(), Some("Diehao-Arif-portable-0.9.0-arif12.exe"));
+    assert!(res.download_url.unwrap().contains("exe-v0.9.0-arif12/Diehao-Arif-portable.exe"));
+  }
+
+  #[test]
+  fn upstream_and_old_tags_are_not_updates() {
+    // Bentuk nyata repo ini hari ini: satu rilis arif9 lama, plus tag upstream.
+    let releases = vec![
+      release("v0.7.1-arif9", exe_assets("v0.7.1-arif9")),
+      release("v0.9.4", exe_assets("v0.9.4")),
+    ];
+    let res = build_update_result("0.9.0-arif11", "windows", &releases, Some(&sums()));
+    assert!(!res.has_update);
+    assert!(res.download_url.is_none());
+    assert!(res.release_notes.contains("Belum ada GitHub Release"), "{}", res.release_notes);
+  }
+
+  #[test]
+  fn no_releases_at_all_says_so_instead_of_up_to_date() {
+    let res = build_update_result("0.9.0-arif11", "windows", &[], None);
+    assert!(!res.has_update);
+    assert_eq!(res.latest_version, "0.9.0-arif11");
+    assert!(res.release_notes.contains("Belum ada GitHub Release exe-v*"));
+    assert!(!res.release_notes.contains("Sudah versi rilis paling baru"));
+  }
+
+  #[test]
+  fn draft_and_prerelease_do_not_count() {
+    let mut draft = release("exe-v0.9.0-arif99", exe_assets("exe-v0.9.0-arif99"));
+    draft.draft = true;
+    let mut pre = release("exe-v0.9.0-arif98", exe_assets("exe-v0.9.0-arif98"));
+    pre.prerelease = true;
+    let res = build_update_result("0.9.0-arif11", "windows", &[draft, pre], Some(&sums()));
+    assert!(!res.has_update);
+  }
+
+  #[test]
+  fn same_version_is_not_an_update() {
+    let releases = vec![release("exe-v0.9.0-arif11", exe_assets("exe-v0.9.0-arif11"))];
+    let res = build_update_result("0.9.0-arif11", "windows", &releases, Some(&sums()));
+    assert!(!res.has_update);
+    assert!(res.download_url.is_none());
+    assert!(res.release_notes.contains("Sudah versi rilis paling baru"));
+  }
+
+  #[test]
+  fn missing_sums_means_no_download_offer() {
+    let releases = vec![release("exe-v0.9.0-arif12", exe_assets("exe-v0.9.0-arif12"))];
+    let res = build_update_result("0.9.0-arif11", "windows", &releases, None);
+    assert!(res.has_update);
+    assert!(res.download_url.is_none());
+    assert!(res.release_notes.contains("SHA256SUMS.txt"), "{}", res.release_notes);
+    // Hash installer NSIS tidak boleh tertukar jadi hash portable.
+    let only_nsis = format!("{NSIS_HASH}  Diehao-Arif_0.9.0_x64-setup.exe  1 bytes\n");
+    let res = build_update_result("0.9.0-arif11", "windows", &releases, Some(&only_nsis));
+    assert!(res.download_url.is_none());
+  }
+
+  #[test]
+  fn wrong_hash_is_rejected() {
+    assert!(verify_sha256(PORTABLE_HASH, Some(PORTABLE_HASH)).is_ok());
+    assert!(verify_sha256(&PORTABLE_HASH.to_uppercase(), Some(PORTABLE_HASH)).is_ok());
+    let err = verify_sha256(NSIS_HASH, Some(PORTABLE_HASH)).unwrap_err();
+    assert!(err.contains("tidak cocok"), "{err}");
+    assert!(verify_sha256(PORTABLE_HASH, None).is_err());
+    assert!(verify_sha256(PORTABLE_HASH, Some("bukan-hash")).is_err());
+  }
+
+  #[test]
+  fn only_arif_release_assets_can_be_downloaded() {
+    assert!(validate_download_url(
+      "https://github.com/ariefviolensia/vio-fleet/releases/download/exe-v0.9.0-arif12/Diehao-Arif-portable.exe"
+    )
+    .is_ok());
+    for bad in [
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v0.9.4/setup.exe",
+      "https://github.com/ariefviolensia/vio-fleet/releases/download/../x.exe",
+      "http://github.com/ariefviolensia/vio-fleet/releases/download/exe-v1/a.exe",
+      "https://contoh.invalid/a.exe",
+    ] {
+      // URL dengan `..` dinormalkan parser lebih dulu, jadi prefix-nya
+      // tidak cocok lagi dan ikut tertolak.
+      assert!(validate_download_url(bad).is_err(), "{bad}");
     }
   }
 }
