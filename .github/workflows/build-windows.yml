@@ -76,7 +76,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Diehao-Arif-windows-${{ github.ref_name }}
+          name: Diehao-Arif-windows-run-${{ github.run_number }}
           path: dist-exe/
           if-no-files-found: error
 
