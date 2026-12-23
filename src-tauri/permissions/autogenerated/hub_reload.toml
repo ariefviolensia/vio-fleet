@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hub-reload"
+description = "Enables the hub_reload command without any pre-configured scope."
+commands.allow = ["hub_reload"]
+
+[[permission]]
+identifier = "deny-hub-reload"
+description = "Denies the hub_reload command without any pre-configured scope."
+commands.deny = ["hub_reload"]

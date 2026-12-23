@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hub-open-browser"
+description = "Enables the hub_open_browser command without any pre-configured scope."
+commands.allow = ["hub_open_browser"]
+
+[[permission]]
+identifier = "deny-hub-open-browser"
+description = "Denies the hub_open_browser command without any pre-configured scope."
+commands.deny = ["hub_open_browser"]
