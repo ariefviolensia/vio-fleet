@@ -1622,13 +1622,23 @@ async fn handle_gateway_http(
   let (status, payload): (u16, Value) = match (method.as_str(), path.as_str()) {
     ("GET", "/v1/models") => {
       let models = list_gateway_models(&mgr).await;
-      (
-        200,
-        json!({
-          "object": "list",
-          "data": models.iter().map(|m| m.to_openai_json()).collect::<Vec<_>>(),
-        }),
-      )
+      let mut data: Vec<Value> = models.iter().map(|m| m.to_openai_json()).collect();
+      // Tahap 1 spark-auto: model mentah ber-tool via engine
+      // muse-web sidecar, hanya diterbitkan bila engine.key ada.
+      let spark_cfg = crate::spark_sidecar::SparkConfig::from_env();
+      if spark_cfg.configured() {
+        data.push(json!({
+          "id": crate::spark_sidecar::SPARK_AUTO_MODEL,
+          "object": "model",
+          "owned_by": "diehao-spark",
+          "diehao": {
+            "kind": "spark_sidecar",
+            "tools": true,
+            "engine": spark_cfg.base_url,
+          },
+        }));
+      }
+      (200, json!({ "object": "list", "data": data }))
     }
     ("POST", "/v1/chat/completions") => {
       match handle_chat_completions(&mgr, &app, &body, header_session, header_request_id).await {
@@ -1780,6 +1790,12 @@ async fn handle_chat_completions(
 ) -> Result<(u16, Value), GatewayError> {
   let req: Value = serde_json::from_slice(body)
     .map_err(|e| GatewayError::BadRequest(format!("invalid JSON: {e}")))?;
+  // spark-auto/spark/<akun>: proxy utuh ke engine muse-web,
+  // tools diteruskan (beda jalur akun personal yang membuangnya).
+  if crate::spark_sidecar::is_spark_model(req.get("model").and_then(|v| v.as_str()).unwrap_or("")) {
+    let cfg = crate::spark_sidecar::SparkConfig::from_env();
+    return Ok(crate::spark_sidecar::forward_chat(&cfg, &req).await);
+  }
   let parsed = parse_chat_request(&req, header_session, header_request_id)?;
   let request_id = parsed
     .request_id
@@ -1843,6 +1859,38 @@ async fn handle_chat_stream(
   header_session: Option<String>,
   header_request_id: Option<String>,
 ) -> Result<(), String> {
+  // spark-auto streaming: engine dipanggil non-stream, hasilnya
+  // dibungkus SSE satu chunk (content/tool_calls utuh). Streaming
+  // token-per-token dari engine belum di tahap 1.
+  let req_model = req.get("model").and_then(|v| v.as_str()).unwrap_or("");
+  if crate::spark_sidecar::is_spark_model(req_model) {
+    let cfg = crate::spark_sidecar::SparkConfig::from_env();
+    let (status, body) = crate::spark_sidecar::forward_chat(&cfg, req).await;
+    if status != 200 {
+      let _ = write_http_response(stream, status_line_for(status), &body.to_string()).await;
+      return Ok(());
+    }
+    let chunk_id = format!("chatcmpl-diehao-{}", uuid::Uuid::new_v4().simple());
+    let choice = &body["choices"][0];
+    let finish = choice["finish_reason"].as_str().unwrap_or("stop");
+    let mut delta = json!({"role": "assistant"});
+    if let Some(content) = choice["message"].get("content") {
+      delta["content"] = content.clone();
+    }
+    if let Some(calls) = choice["message"].get("tool_calls") {
+      delta["tool_calls"] = calls.clone();
+    }
+    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+    let _ = stream.write_all(header.as_bytes()).await;
+    let _ = stream
+      .write_all(sse_chunk(&chunk_id, req_model, delta, None).as_bytes())
+      .await;
+    let _ = stream
+      .write_all(sse_chunk(&chunk_id, req_model, json!({}), Some(finish)).as_bytes())
+      .await;
+    let _ = stream.write_all(b"data: [DONE]\n\n").await;
+    return Ok(());
+  }
   let parsed = match parse_chat_request(req, header_session, header_request_id) {
     Ok(p) => p,
     Err(e) => {

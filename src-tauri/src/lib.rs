@@ -5,6 +5,8 @@ mod webview_automation;
 #[cfg(desktop)]
 mod router_inject;
 #[cfg(desktop)]
+mod spark_sidecar;
+#[cfg(desktop)]
 mod browser_bridge;
 mod desktop_tools;
 mod doc_extract;
