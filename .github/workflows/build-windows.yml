@@ -9,6 +9,7 @@ name: Build Windows Portable
 on:
   workflow_dispatch:
   push:
+    branches: [spark-auto-sidecar]
     tags: ["exe-v*"]
 
 permissions:
