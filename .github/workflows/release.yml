@@ -12,11 +12,11 @@ on:
         default: release
         required: true
       android_target:
-      description: Android target
-      type: choice
-      options: [universal, aarch64]
-      default: universal
-      required: true
+        description: Android target
+        type: choice
+        options: [universal, aarch64]
+        default: universal
+        required: true
       publish_release:
         description: Publish GitHub Release
         type: boolean
