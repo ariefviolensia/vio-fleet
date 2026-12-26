@@ -11,6 +11,12 @@ on:
         options: [release, debug]
         default: release
         required: true
+      android_target:
+      description: Android target
+      type: choice
+      options: [universal, aarch64]
+      default: universal
+      required: true
       publish_release:
         description: Publish GitHub Release
         type: boolean
@@ -160,6 +166,7 @@ jobs:
       NDK_VERSION: 28.2.13676358
       BUILD_TOOLS: 36.0.0
       APK_VARIANT: ${{ github.ref_type == 'tag' && 'release' || inputs.android_variant }}
+      APK_TARGET: ${{ github.ref_type == 'tag' && 'universal' || inputs.android_target }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -245,7 +252,8 @@ jobs:
         run: |
           ok=0
           for attempt in 1 2 3; do
-            if npm run tauri -- android build --debug --apk --ci; then
+            target_arg=""; [ "$APK_TARGET" = "aarch64" ] && target_arg="--target aarch64"
+          if npm run tauri -- android build --debug --apk $target_arg --ci; then
               ok=1
               break
             fi
@@ -265,7 +273,8 @@ jobs:
         run: |
           ok=0
           for attempt in 1 2 3; do
-            if npm run tauri -- android build --apk --ci; then
+            target_arg=""; [ "$APK_TARGET" = "aarch64" ] && target_arg="--target aarch64"
+          if npm run tauri -- android build --apk $target_arg --ci; then
               ok=1
               break
             fi
@@ -315,7 +324,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v7
         with:
-          name: android-universal-${{ env.APK_VARIANT }}
+          name: android-${{ env.APK_TARGET }}-${{ env.APK_VARIANT }}
           path: ${{ runner.temp }}/account-manager-*.apk
           if-no-files-found: error
 
