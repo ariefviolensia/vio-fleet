@@ -3778,6 +3778,7 @@ pub fn run() {
         }
         extensions::on_app_exit();
         singbox_sidecar::shutdown_all();
+        #[cfg(desktop)]
         spark_sidecar::shutdown_all();
       }
       #[cfg(target_os = "macos")]
