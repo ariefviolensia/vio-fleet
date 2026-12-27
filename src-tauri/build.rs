@@ -177,6 +177,10 @@ const APP_COMMANDS: &[&str] = &[
   "hub_hide",
   "hub_reload",
   "hub_open_browser",
+  "ai_fleet_health",
+  "ai_fleet_agent_tool",
+  "ai_fleet_submit_goal",
+  "ai_fleet_approve_batch",
 ];
 
 fn inject_local_build_env() {

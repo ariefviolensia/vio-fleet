@@ -3272,6 +3272,7 @@ function syncDesktopOverlayActive(): void {
   const shouldHide =
     modal.kind !== "none" ||
     hasActiveExtensionModal() ||
+    desktopTab === "fleet" ||
     Boolean(findDesktopExtensionTab(desktopTab)?.hidesNativeWebview) ||
     !isDesktopSplitLeftVisible();
   if (lastSyncedDesktopOverlayActive === shouldHide) return;
@@ -5175,7 +5176,7 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
   if (extTab && extCtx) {
     bodyHtml = extTab.renderList(extCtx);
   } else if (desktopTab === "fleet") {
-    bodyHtml = renderFleetPanel(state.groupChats);
+    bodyHtml = `<div style="padding:12px;font-size:13px">AI Fleet — panel utama di kanan.</div>`;
   } else if (desktopTab === "chats") {
     bodyHtml = renderDesktopChatsTab(state, desktopSearchQuery);
   } else if (desktopTab === "contacts") {
@@ -5568,6 +5569,17 @@ function renderDesktopStageArea(
   provider: ProviderInfo,
   isGroupsView: boolean
 ): string {
+  if (desktopTab === "fleet") {
+    return `
+      <main class="wx-stage">
+        <div class="wx-stage-split">
+          <div class="wx-stage-primary" style="overflow:auto">
+            ${renderFleetPanel(state.groupChats)}
+          </div>
+        </div>
+      </main>
+    `;
+  }
   const extTab = findDesktopExtensionTab(desktopTab);
   if (extTab) {
     const extCtx = buildDesktopExtensionContext(state);

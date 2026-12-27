@@ -53,6 +53,17 @@ function bindFleetPanel(): void {
   });
 }
 
+function healthStripHtml(): string {
+  return health.length
+    ? health
+        .map(
+          (h) =>
+            `<span title="${esc(h.sebab)} ${h.ms}ms" style="color:${h.hidup ? "#1a7f37" : "#b42318"}">● ${esc(h.nama)}</span>`
+        )
+        .join(" · ")
+    : "strip kesehatan tidak terbaca";
+}
+
 export async function fleetRefreshHealth(): Promise<void> {
   try {
     health = await invoke<FleetHealthItem[]>("ai_fleet_health");
@@ -60,6 +71,8 @@ export async function fleetRefreshHealth(): Promise<void> {
     health = [];
   }
   healthLoaded = true;
+  const el = typeof document !== "undefined" ? document.getElementById("fleet-health-strip") : null;
+  if (el) el.innerHTML = healthStripHtml();
 }
 
 export async function fleetAgentTool(tool: string, target: string): Promise<FleetToolEvidence> {
@@ -82,14 +95,7 @@ const STATUS_LABEL: Record<string, string> = {
 export function renderFleetPanel(groups: GroupChatRecord[]): string {
   bindFleetPanel();
   if (!healthLoaded) void fleetRefreshHealth();
-  const strip = health.length
-    ? health
-        .map(
-          (h) =>
-            `<span title="${esc(h.sebab)} ${h.ms}ms" style="color:${h.hidup ? "#1a7f37" : "#b42318"}">● ${esc(h.nama)}</span>`
-        )
-        .join(" · ")
-    : "strip kesehatan memuat…";
+  const strip = healthLoaded ? healthStripHtml() : "strip kesehatan memuat…";
   const cards = groups.flatMap((g) => (g.taskCards ?? []).map((c) => ({ g, c })));
   const perluKeputusan = cards.filter(
     ({ c }) => c.status === "menunggu_izin" || c.status === "blocked" || c.status === "gagal"
@@ -122,7 +128,7 @@ export function renderFleetPanel(groups: GroupChatRecord[]): string {
     ? chatLog.map((l) => `<div style="font-family:monospace;font-size:12px">${esc(l)}</div>`).join("")
     : "";
   return `<div style="padding:12px;display:flex;flex-direction:column;gap:12px">
-    <div style="font-size:12px">${strip}</div>
+    <div id="fleet-health-strip" style="font-size:12px">${strip}</div>
     <section><h3>AI Fleet</h3>
       <input id="fleet-goal-input" placeholder="Tulis tujuan…" style="width:100%" />
       <select id="fleet-goal-kategori">

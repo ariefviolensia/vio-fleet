@@ -189,6 +189,10 @@
     "allow-hub-show",
     "allow-hub-hide",
     "allow-hub-reload",
-    "allow-hub-open-browser"
+    "allow-hub-open-browser",
+    "allow-ai-fleet-health",
+    "allow-ai-fleet-agent-tool",
+    "allow-ai-fleet-submit-goal",
+    "allow-ai-fleet-approve-batch"
   ]
 }
