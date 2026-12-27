@@ -2336,6 +2336,22 @@ class AccountWebActivity : AppCompatActivity() {
         }
         val allowed = AccountSessionCoordinator.hostMatchesAllowed(uri, spec.allowedHosts)
         val downloadHint = shouldInterceptUrlAsDownload(uri, checkExtension = request.isRedirect || !allowed)
+        // Connector OAuth popups navigate to the provider host (GitHub, Notion, ...),
+        // which is outside the allowlist. Hand the URL to the system browser instead
+        // of probing it as a possible attachment download, which swallowed it silently.
+        if (isPopup && !allowed && !downloadHint && uri.scheme.equals("https", ignoreCase = true)) {
+            destroyPopupWebView()
+            AccountSessionCoordinator.emitExternalAuthUnavailable(
+                spec.switchSeq,
+                spec.viewInstanceId,
+                AccountSessionLanguage.text(
+                    "外部授权页需在系统浏览器打开",
+                    "External authorization must open in the system browser.",
+                ),
+                raw,
+            )
+            return true
+        }
         val sourceUrl = if (isPopup && popupOverlayRoot.visibility != View.VISIBLE) mainWebView?.url else view.url
         val probeAttachment = !allowed && !downloadHint && uri.scheme.equals("https", ignoreCase = true) &&
             request.method == "GET" && (request.hasGesture() || request.isRedirect || isPopup) &&
