@@ -3585,6 +3585,7 @@ impl SessionManager {
           break;
         }
         let previous_len = messages.len();
+        let previous_cards = locked.store.group_chats[g_idx].task_cards.len();
         let ts = now_ms();
         let stage_label = format!("指挥派单 · R{round}");
         let mut created = Vec::with_capacity(tasks.len());
@@ -3619,10 +3620,37 @@ impl SessionManager {
             reply_to_id: None,
             task: Some(Box::new(reply_task)),
           });
-          created.push((task.target_member, w_msg_id, inst));
+          // AI Fleet: dispatch commander melahirkan kartu.
+          let card_id = Uuid::new_v4().hyphenated().to_string();
+          locked.store.group_chats[g_idx].task_cards.push(GroupTaskCard {
+            id: card_id.clone(),
+            title: task.instruction.chars().take(80).collect(),
+            status: GroupTaskCardStatus::InProgress,
+            root_user_msg_id: Some(user_msg_id.clone()),
+            current_owner: Some(task.target_member.clone()),
+            current_owner_name: task.target_alias.clone(),
+            step_label: stage_label.clone(),
+            hop_count: round,
+            template_id: None,
+            template_step_index: None,
+            deliverables: Vec::new(),
+            last_error: None,
+            created_at_ms: ts,
+            updated_at_ms: ts,
+            last_nudged_at_ms: None,
+            escalated_at_ms: None,
+            brief: task.instruction.clone(),
+            kriteria: "Balasan berisi bukti hasil kerja".to_string(),
+            kategori: FleetCardCategory::Biasa,
+            batch_id: user_msg_id.clone(),
+            depends_on: Vec::new(),
+            laporan: None,
+          });
+          created.push((task.target_member, w_msg_id, inst, card_id));
         }
         if locked.persist_metadata().is_err() {
           locked.store.group_chats[g_idx].messages.truncate(previous_len);
+          locked.store.group_chats[g_idx].task_cards.truncate(previous_cards);
           return;
         }
         Some((Self::snapshot_from_locked(&locked), created))
@@ -3631,14 +3659,14 @@ impl SessionManager {
 
       if let Some((snapshot, jobs)) = worker_jobs {
         self.emit_snapshot(&app, &snapshot);
-        let worker_futs = jobs.into_iter().map(|(member, msg_id, instruction)| {
+        let worker_futs = jobs.into_iter().map(|(member, msg_id, instruction, card_id)| {
           let manager = &self;
           let app = &app;
           let group_id = &group_id;
           let user_msg_id = &user_msg_id;
           let prompt = &raw_user_content;
         async move {
-          manager
+          let hasil = manager
             .run_group_member_turn_with_failover(
               app, group_id, &member, &msg_id, user_msg_id, prompt,
               Some(&instruction),
@@ -3647,10 +3675,37 @@ impl SessionManager {
               round,
               None,
             )
-            .await
+            .await;
+          (card_id, hasil)
         }
         });
-        futures_util::future::join_all(worker_futs).await;
+        let hasil_worker = futures_util::future::join_all(worker_futs).await;
+        // Balasan masuk kartu/laporan; Done hanya dengan bukti.
+        let mut locked = self.inner.lock().await;
+        if let Some(g) = locked.store.group_chats.iter_mut().find(|g| g.id == group_id) {
+          for (card_id, hasil) in hasil_worker {
+            if let Some(card) = g.task_cards.iter_mut().find(|c| c.id == card_id) {
+              card.updated_at_ms = now_ms();
+              match hasil {
+                Some((_, reply)) if !reply.trim().is_empty() => {
+                  card.laporan = Some(FleetCardReport {
+                    status: "selesai".to_string(),
+                    bukti: reply.chars().take(2000).collect(),
+                    blocker: String::new(),
+                    next: String::new(),
+                  });
+                  let _ = crate::ai_fleet::tandai_done(card);
+                }
+                _ => {
+                  card.status = GroupTaskCardStatus::Gagal;
+                  card.last_error = Some("Worker tidak membalas bukti".to_string());
+                }
+              }
+            }
+          }
+          let _ = locked.persist_metadata();
+          self.emit_snapshot(&app, &Self::snapshot_from_locked(&locked));
+        }
       }
 
       let (synth_msg_id, synth_inst) = {

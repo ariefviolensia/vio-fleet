@@ -1091,6 +1091,41 @@ pub enum GroupTaskCardStatus {
   InProgress,
   Blocked,
   Done,
+  MenungguIzin,
+  Gagal,
+}
+
+/// Kategori kartu AI Fleet: satu-satunya sumber gerbang izin.
+/// Kata di brief TIDAK memicu gerbang (false positive Hub lama).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FleetCardCategory {
+  #[default]
+  Biasa,
+  Publish,
+  Hapus,
+  Deploy,
+  Uang,
+  DataBpk,
+}
+
+impl FleetCardCategory {
+  pub fn berisiko(&self) -> bool {
+    !matches!(self, FleetCardCategory::Biasa)
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetCardReport {
+  #[serde(default)]
+  pub status: String,
+  #[serde(default)]
+  pub bukti: String,
+  #[serde(default)]
+  pub blocker: String,
+  #[serde(default)]
+  pub next: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1144,6 +1179,19 @@ pub struct GroupTaskCard {
   pub last_nudged_at_ms: Option<u64>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub escalated_at_ms: Option<u64>,
+  // AI Fleet fase 1 (serde default: data lama tetap terbaca)
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub brief: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub kriteria: String,
+  #[serde(default)]
+  pub kategori: FleetCardCategory,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub batch_id: String,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub depends_on: Vec<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub laporan: Option<FleetCardReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

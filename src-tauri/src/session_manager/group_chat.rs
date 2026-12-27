@@ -1772,6 +1772,159 @@ impl SessionManager {
     Ok(combined)
   }
 
+  /// AI Fleet fase 1: tujuan panel -> grup "AI Fleet" mode
+  /// Commander existing. Kategori berisiko berhenti di kartu
+  /// MenungguIzin (gerbang batch), belum dispatch sama sekali.
+  pub async fn ai_fleet_submit_goal(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    goal: String,
+    kategori: FleetCardCategory,
+  ) -> Result<ManagerSnapshot, String> {
+    let goal = goal.trim().to_string();
+    if goal.is_empty() {
+      return Err("Tujuan kosong".to_string());
+    }
+    let group_id = {
+      let mut locked = self.inner.lock().await;
+      if let Some(g) = locked.store.group_chats.iter().find(|g| g.name == "AI Fleet") {
+        g.id.clone()
+      } else {
+        let now = now_ms();
+        let members: Vec<AccountKey> = locked
+          .store
+          .accounts
+          .iter()
+          .filter(|a| Self::is_account_group_eligible(a, now))
+          .map(|a| AccountKey { provider_id: a.provider_id.clone(), uuid: a.uuid.clone() })
+          .collect();
+        let members = Self::normalize_group_members(&locked, members, None)
+          .map_err(|_| "Tidak ada akun login untuk AI Fleet".to_string())?;
+        let record = GroupChatRecord {
+          id: Uuid::new_v4().hyphenated().to_string(),
+          name: "AI Fleet".to_string(),
+          commander: members.first().cloned(),
+          members,
+          created_at_ms: now,
+          messages: Vec::new(),
+          shared_context: String::new(),
+          shared_skills: Vec::new(),
+          member_roles: Vec::new(),
+          workflow_mode: GroupWorkflowMode::Commander,
+          max_relay_hops: 2,
+          thread_bindings: Vec::new(),
+          cross_member_context: true,
+          allow_relay_return: true,
+          max_revisits_per_member: 3,
+          task_cards: Vec::new(),
+          relay_templates: Vec::new(),
+          automation: Default::default(),
+        };
+        let id = record.id.clone();
+        locked.store.group_chats.push(record);
+        if let Err(e) = locked.persist_metadata() {
+          locked.store.group_chats.pop();
+          return Err(e);
+        }
+        id
+      }
+    };
+    if kategori.berisiko() {
+      let snap = {
+        let mut locked = self.inner.lock().await;
+        let g = locked
+          .store
+          .group_chats
+          .iter_mut()
+          .find(|g| g.id == group_id)
+          .ok_or("Grup AI Fleet hilang")?;
+        let ts = now_ms();
+        g.task_cards.push(GroupTaskCard {
+          id: Uuid::new_v4().hyphenated().to_string(),
+          title: goal.chars().take(80).collect(),
+          status: GroupTaskCardStatus::MenungguIzin,
+          root_user_msg_id: None,
+          current_owner: g.commander.clone(),
+          current_owner_name: String::new(),
+          step_label: "Menunggu izin batch".to_string(),
+          hop_count: 0,
+          template_id: None,
+          template_step_index: None,
+          deliverables: Vec::new(),
+          last_error: None,
+          created_at_ms: ts,
+          updated_at_ms: ts,
+          last_nudged_at_ms: None,
+          escalated_at_ms: None,
+          brief: goal,
+          kriteria: String::new(),
+          kategori,
+          batch_id: Uuid::new_v4().hyphenated().to_string(),
+          depends_on: Vec::new(),
+          laporan: None,
+        });
+        locked.persist_metadata()?;
+        Self::snapshot_from_locked(&locked)
+      };
+      self.emit_snapshot(app, &snap);
+      return Ok(snap);
+    }
+    let content = format!(
+      "Tujuan AI Fleet: {goal}\nBagi jadi 2-3 kartu tugas untuk anggota, tiap kartu brief jelas dan kriteria bukti selesai."
+    );
+    self
+      .send_group_message_inner(app, group_id, content, None, None, None, None, None, None, None)
+      .await
+      .map(|(snap, _)| snap)
+  }
+
+  /// Satu klik izin/tolak batch berisiko. Izinkan = kartu
+  /// placeholder dilepas lalu tujuan dispatch ke commander.
+  pub async fn ai_fleet_approve_batch(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: String,
+    batch_id: String,
+    izinkan: bool,
+  ) -> Result<ManagerSnapshot, String> {
+    let goal = {
+      let mut locked = self.inner.lock().await;
+      let g = locked
+        .store
+        .group_chats
+        .iter_mut()
+        .find(|g| g.id == group_id)
+        .ok_or("Grup tidak ditemukan")?;
+      let n = crate::ai_fleet::terapkan_izin_batch(&mut g.task_cards, &batch_id, izinkan);
+      if n == 0 {
+        return Err("Batch tidak menunggu izin".to_string());
+      }
+      let goal = g
+        .task_cards
+        .iter()
+        .find(|c| c.batch_id == batch_id)
+        .map(|c| c.brief.clone())
+        .unwrap_or_default();
+      if izinkan {
+        g.task_cards.retain(|c| c.batch_id != batch_id);
+      }
+      locked.persist_metadata()?;
+      if !izinkan {
+        let snap = Self::snapshot_from_locked(&locked);
+        self.emit_snapshot(app, &snap);
+        return Ok(snap);
+      }
+      goal
+    };
+    let content = format!(
+      "Tujuan AI Fleet (batch disetujui Arif): {goal}\nBagi jadi 2-3 kartu tugas untuk anggota, tiap kartu brief jelas dan kriteria bukti selesai."
+    );
+    self
+      .send_group_message_inner(app, group_id, content, None, None, None, None, None, None, None)
+      .await
+      .map(|(snap, _)| snap)
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub async fn send_group_message(
     self: &Arc<Self>,
@@ -2054,6 +2207,12 @@ impl SessionManager {
             updated_at_ms: ts,
             last_nudged_at_ms: None,
             escalated_at_ms: None,
+            brief: String::new(),
+            kriteria: String::new(),
+            kategori: Default::default(),
+            batch_id: String::new(),
+            depends_on: Vec::new(),
+            laporan: None,
           });
         }
 

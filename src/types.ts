@@ -560,7 +560,8 @@ export interface GroupMemberRole {
   workNoteUpdatedAtMs?: number;
 }
 
-export type GroupTaskCardStatus = "todo" | "in_progress" | "blocked" | "done";
+export type GroupTaskCardStatus = "todo" | "in_progress" | "blocked" | "done" | "menunggu_izin" | "gagal";
+export type FleetCardCategory = "biasa" | "publish" | "hapus" | "deploy" | "uang" | "data_bpk";
 
 export interface TaskDeliverable {
   id: string;
@@ -589,6 +590,12 @@ export interface GroupTaskCard {
   updatedAtMs: number;
   lastNudgedAtMs?: number | null;
   escalatedAtMs?: number | null;
+  brief?: string;
+  kriteria?: string;
+  kategori?: FleetCardCategory;
+  batchId?: string;
+  dependsOn?: string[];
+  laporan?: { status: string; bukti: string; blocker: string; next: string } | null;
 }
 
 export interface GroupRelayTemplateStep {

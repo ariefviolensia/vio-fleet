@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Diehao-Arif",
+  "productName": "AI Fleet",
   "version": "0.9.0-arif11",
   "identifier": "com.arif.diehaoarif",
   "build": {

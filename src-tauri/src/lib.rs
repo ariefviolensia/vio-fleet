@@ -1,5 +1,6 @@
 #[cfg(desktop)]
 mod account_gateway;
+mod ai_fleet;
 #[cfg(desktop)]
 mod webview_automation;
 #[cfg(desktop)]
@@ -2829,6 +2830,35 @@ async fn send_group_message(
 }
 
 #[tauri::command]
+async fn ai_fleet_submit_goal(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  goal: String,
+  kategori: crate::storage::FleetCardCategory,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("Hanya panel AI Fleet".to_string());
+  }
+  mgr.ai_fleet_submit_goal(&app, goal, kategori).await
+}
+
+#[tauri::command]
+async fn ai_fleet_approve_batch(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  group_id: String,
+  batch_id: String,
+  izinkan: bool,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("Hanya panel AI Fleet".to_string());
+  }
+  mgr.ai_fleet_approve_batch(&app, group_id, batch_id, izinkan).await
+}
+
+#[tauri::command]
 async fn retry_group_message(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -3589,6 +3619,10 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      ai_fleet::ai_fleet_health,
+      ai_fleet::ai_fleet_agent_tool,
+      ai_fleet_submit_goal,
+      ai_fleet_approve_batch,
       get_manager_state,
       select_provider,
       add_account,
