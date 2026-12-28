@@ -2656,30 +2656,57 @@ impl SessionManager {
             .sync_with_config(Arc::clone(self), app.clone(), gateway_cfg.clone())
             .await;
         }
-        // Fork Arif tahap 2: suntik otomatis ke 9Router lokal bila
-        // terdeteksi dan provider/combo belum mutakhir. Diam-diam,
-        // kegagalan hanya dicatat log, tidak mengganggu startup.
+        // Fork Arif tahap 2 + 28 Des 2026: sinkron otomatis
+        // berkala ke 9Router/Magpie. Cek pertama 3 dtk sesudah
+        // startup, lalu tiap 5 menit: drift pada provider, combo
+        // muse-auto, katalog customModels, atau katalog Magpie
+        // memicu inject ulang (yang sekalian expose Magpie).
+        // Diam-diam, kegagalan hanya dicatat log.
         if gateway_cfg.enabled && gateway_cfg.auto_inject_9router {
           let mgr_auto = Arc::clone(self);
           let app_auto = app.clone();
           tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-            let status = mgr_auto.get_router_inject_status().await;
-            if !status.detected {
-              return;
-            }
-            let planned = status
-              .combos
-              .iter()
-              .find(|c| c.name == crate::router_inject::COMBO_NAME)
-              .map(|c| c.models.clone())
-              .unwrap_or_default();
-            if status.provider_registered && status.combo_models == planned {
-              return;
-            }
-            match mgr_auto.inject_9router(&app_auto).await {
-              Ok(res) => eprintln!("[diehao-arif] suntik otomatis 9Router: {}", res.notes.join("; ")),
-              Err(e) => eprintln!("[diehao-arif] suntik otomatis 9Router gagal: {e}"),
+            loop {
+              let status = mgr_auto.get_router_inject_status().await;
+              if status.detected && !status.models.is_empty() {
+                let planned = status
+                  .combos
+                  .iter()
+                  .find(|c| c.name == crate::router_inject::COMBO_NAME)
+                  .map(|c| c.models.clone())
+                  .unwrap_or_default();
+                let prefix = format!("{}/", crate::router_inject::ROUTER_PREFIX);
+                let mut desired_catalog: Vec<String> = status
+                  .models
+                  .iter()
+                  .map(|m| m.strip_prefix(&prefix).unwrap_or(m).to_string())
+                  .collect();
+                if crate::spark_sidecar::SparkConfig::from_env().configured() {
+                  desired_catalog.push(crate::spark_sidecar::SPARK_AUTO_MODEL.to_string());
+                }
+                let catalog_drift = desired_catalog
+                  .iter()
+                  .any(|m| !status.catalog_models.contains(m));
+                let magpie_drift =
+                  status.magpie.detected && !status.magpie.muse_auto_in_catalog;
+                let drift = !status.provider_registered
+                  || status.combo_models != planned
+                  || catalog_drift
+                  || magpie_drift;
+                if drift {
+                  match mgr_auto.inject_9router(&app_auto).await {
+                    Ok(res) => eprintln!(
+                      "[diehao-arif] sinkron otomatis 9Router/Magpie: {}",
+                      res.notes.join("; ")
+                    ),
+                    Err(e) => {
+                      eprintln!("[diehao-arif] sinkron otomatis 9Router gagal: {e}")
+                    }
+                  }
+                }
+              }
+              tokio::time::sleep(std::time::Duration::from_secs(300)).await;
             }
           });
         }

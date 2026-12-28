@@ -481,7 +481,65 @@ pub async fn list_gateway_models(mgr: &SessionManager) -> Vec<GatewayModel> {
     }
   }
   models.extend(extra);
+  store_models_cache(&models);
   models
+}
+
+// ===== Cache daftar model gateway (28 Des 2026) =====
+// get_snapshot antre di kunci inner yang sama dengan operasi
+// WebView (switch/prewarm/sync). Di laptop 2 core kunci itu bisa
+// dipegang puluhan detik, sehingga GET /v1/models ikut timeout
+// padahal isinya nyaris tidak berubah. Jalur baca gateway memakai
+// cache ini: segar <30 dtk langsung dipakai, basi dikembalikan
+// sambil refresh di belakang, kosong ditunggu maksimal 5 dtk.
+const MODELS_CACHE_TTL_MS: u64 = 30_000;
+
+fn models_cache() -> &'static StdMutex<Option<(u64, Vec<GatewayModel>)>> {
+  static CACHE: OnceLock<StdMutex<Option<(u64, Vec<GatewayModel>)>>> = OnceLock::new();
+  CACHE.get_or_init(|| StdMutex::new(None))
+}
+
+fn store_models_cache(models: &[GatewayModel]) {
+  if let Ok(mut guard) = models_cache().lock() {
+    *guard = Some((now_ms(), models.to_vec()));
+  }
+}
+
+fn cached_models() -> Option<(u64, Vec<GatewayModel>)> {
+  models_cache().lock().ok().and_then(|g| g.clone())
+}
+
+static MODELS_REFRESHING: AtomicBool = AtomicBool::new(false);
+
+fn spawn_models_refresh(mgr: &Arc<SessionManager>) {
+  if MODELS_REFRESHING.swap(true, Ordering::SeqCst) {
+    return;
+  }
+  let mgr = Arc::clone(mgr);
+  tauri::async_runtime::spawn(async move {
+    let _ = list_gateway_models(&mgr).await;
+    MODELS_REFRESHING.store(false, Ordering::SeqCst);
+  });
+}
+
+/// Daftar model untuk jalur baca gateway: tidak pernah antre lama
+/// di kunci snapshot. Refresh penuh tetap lewat list_gateway_models
+/// (yang memperbarui cache ini setiap sukses).
+pub async fn list_gateway_models_cached(mgr: &Arc<SessionManager>) -> Vec<GatewayModel> {
+  if let Some((at, models)) = cached_models() {
+    if now_ms().saturating_sub(at) < MODELS_CACHE_TTL_MS {
+      return models;
+    }
+    spawn_models_refresh(mgr);
+    return models;
+  }
+  match tokio::time::timeout(Duration::from_secs(5), list_gateway_models(mgr)).await {
+    Ok(models) => models,
+    Err(_) => {
+      spawn_models_refresh(mgr);
+      Vec::new()
+    }
+  }
 }
 
 fn account_locks() -> &'static StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
@@ -1074,7 +1132,7 @@ pub async fn ask_account_ex(
     e
   };
 
-  let models = list_gateway_models(mgr).await;
+  let models = list_gateway_models_cached(mgr).await;
   let target = match models
     .iter()
     .find(|m| m.model == model.trim().to_ascii_lowercase())
@@ -1621,7 +1679,7 @@ async fn handle_gateway_http(
 
   let (status, payload): (u16, Value) = match (method.as_str(), path.as_str()) {
     ("GET", "/v1/models") => {
-      let models = list_gateway_models(&mgr).await;
+      let models = list_gateway_models_cached(&mgr).await;
       let mut data: Vec<Value> = models.iter().map(|m| m.to_openai_json()).collect();
       // Tahap 1 spark-auto: model mentah ber-tool via engine
       // muse-web sidecar, hanya diterbitkan bila engine.key ada.

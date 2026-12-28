@@ -25,6 +25,10 @@ pub struct RouterInjectStatus {
   pub db_path: String,
   pub provider_registered: bool,
   pub models: Vec<String>,
+  /// Model diehao yang benar-benar ada di katalog 9Router
+  /// (kv.customModels milik node diehao), nama polos tanpa prefix.
+  /// Kosong berarti katalog belum sinkron walau combo sudah.
+  pub catalog_models: Vec<String>,
   pub combo_models: Vec<String>,
   pub auto_inject: bool,
   pub last_inject_at: Option<String>,
@@ -647,6 +651,46 @@ fn find_node_id(con: &rusqlite::Connection) -> Option<String> {
   None
 }
 
+/// Kunci kv.customModels 9Router: `<providerAlias>|<model>|llm`,
+/// providerAlias untuk node openai-compatible adalah id node-nya.
+/// Tanpa baris ini model tidak tampil di katalog /v1/models 9Router
+/// walau provider dan combo sudah benar (bug 28 Des 2026: katalog
+/// hanya muse-1/muse-2).
+pub fn custom_model_key(node_id: &str, model: &str) -> String {
+  format!("{node_id}|{model}|llm")
+}
+
+pub fn custom_model_value(node_id: &str, model: &str) -> String {
+  json!({
+    "providerAlias": node_id,
+    "id": model,
+    "type": "llm",
+    "name": model,
+  })
+  .to_string()
+}
+
+/// Model katalog milik node diehao yang sekarang ada di kv.
+fn read_catalog_models(con: &rusqlite::Connection, node_id: &str) -> Vec<String> {
+  let prefix = format!("{node_id}|");
+  let mut out = Vec::new();
+  if let Ok(mut stmt) =
+    con.prepare("SELECT key FROM kv WHERE scope='customModels' AND key LIKE ?1")
+  {
+    if let Ok(rows) = stmt.query_map([format!("{prefix}%")], |r| r.get::<_, String>(0)) {
+      for key in rows.flatten() {
+        if let Some(rest) = key.strip_prefix(&prefix) {
+          if let Some(model) = rest.strip_suffix("|llm") {
+            out.push(model.to_string());
+          }
+        }
+      }
+    }
+  }
+  out.sort();
+  out
+}
+
 fn read_combo_named(con: &rusqlite::Connection, name: &str) -> Vec<String> {
   let raw: Option<String> = con
     .query_row("SELECT models FROM combos WHERE name=?1", [name], |r| {
@@ -667,13 +711,18 @@ pub fn status(
   let detected = db.as_ref().is_some_and(|p| p.exists());
   let mut notes = Vec::new();
   let mut registered = false;
+  let mut catalog_models: Vec<String> = Vec::new();
   let mut catalog = DetectedCatalog::default();
   let mut current: Vec<(String, Vec<String>)> = Vec::new();
   if detected {
     if let Some(path) = &db {
       match open_db(path, true) {
         Ok(con) => {
-          registered = find_node_id(&con).is_some();
+          let node_id = find_node_id(&con);
+          registered = node_id.is_some();
+          if let Some(node_id) = &node_id {
+            catalog_models = read_catalog_models(&con, node_id);
+          }
           catalog = detect_catalog(&con);
           for name in [COMBO_NAME, "riset", "dokumen-bpk", "gemini-video", "murah"] {
             current.push((name.to_string(), read_combo_named(&con, name)));
@@ -713,6 +762,7 @@ pub fn status(
     db_path: db.map(|p| p.display().to_string()).unwrap_or_default(),
     provider_registered: registered,
     models,
+    catalog_models,
     combo_models,
     auto_inject,
     last_inject_at,
@@ -750,6 +800,7 @@ pub fn inject(
   health: &[AccountHealth],
   gateway_port: u16,
   token: &str,
+  include_spark_auto: bool,
 ) -> Result<Vec<String>, String> {
   let models: Vec<String> = health
     .iter()
@@ -860,6 +911,54 @@ pub fn inject(
           notes.push(format!("combo {} created: {}", plan.name, plan.models.join(" -> ")));
         }
       }
+    }
+    // Katalog 9Router (kv.customModels): tanpa baris ini model
+    // tidak tampil di /v1/models 9Router. Sinkronkan persis ke
+    // model siap + spark-auto; entri basi milik node ini dihapus,
+    // node lain tidak disentuh. Model siap kosong = lewati, jangan
+    // mengosongkan katalog saat semua akun sesaat logged_out.
+    if models.is_empty() {
+      notes.push("catalog sync skipped: no ready models".to_string());
+    } else {
+      let mut desired: Vec<String> = models.clone();
+      if include_spark_auto && !desired.iter().any(|m| m == "spark-auto") {
+        desired.push("spark-auto".to_string());
+      }
+      for model in &desired {
+        tx.execute(
+          "INSERT INTO kv(scope,key,value) VALUES('customModels',?1,?2) \
+           ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value",
+          rusqlite::params![
+            custom_model_key(&node_id, model),
+            custom_model_value(&node_id, model)
+          ],
+        )
+        .map_err(|e| e.to_string())?;
+      }
+      let stale: Vec<String> = read_catalog_models(&tx, &node_id)
+        .into_iter()
+        .filter(|m| !desired.contains(m))
+        .collect();
+      for model in &stale {
+        tx.execute(
+          "DELETE FROM kv WHERE scope='customModels' AND key=?1",
+          [custom_model_key(&node_id, model)],
+        )
+        .map_err(|e| e.to_string())?;
+      }
+      notes.push(format!(
+        "catalog customModels synced: {}{}",
+        desired
+          .iter()
+          .map(|m| format!("{ROUTER_PREFIX}/{m}"))
+          .collect::<Vec<_>>()
+          .join(", "),
+        if stale.is_empty() {
+          String::new()
+        } else {
+          format!(" (stale removed: {})", stale.join(", "))
+        }
+      ));
     }
     Ok(notes)
   })();
@@ -1194,5 +1293,50 @@ mod tests {
     let c = connection_data(19733, "tok", "muse-1");
     assert_eq!(c["providerSpecificData"]["prefix"], "diehao");
     assert_eq!(c["defaultModel"], "muse-1");
+  }
+
+  #[test]
+  fn custom_model_catalog_round_trip() {
+    // Bentuk persis baris kv.customModels 9Router nyata.
+    let node = "openai-compatible-chat-fd280b8f-21a1-46d1-b311-1b9d33e6e446";
+    assert_eq!(
+      custom_model_key(node, "muse-3"),
+      format!("{node}|muse-3|llm")
+    );
+    let v: Value = serde_json::from_str(&custom_model_value(node, "spark-auto")).unwrap();
+    assert_eq!(v["providerAlias"], node);
+    assert_eq!(v["id"], "spark-auto");
+    assert_eq!(v["type"], "llm");
+    assert_eq!(v["name"], "spark-auto");
+
+    let con = rusqlite::Connection::open_in_memory().unwrap();
+    con
+      .execute(
+        "CREATE TABLE kv (scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (scope, key))",
+        [],
+      )
+      .unwrap();
+    for model in ["muse-1", "muse-6", "spark-auto"] {
+      con
+        .execute(
+          "INSERT INTO kv(scope,key,value) VALUES('customModels',?1,?2)",
+          rusqlite::params![custom_model_key(node, model), custom_model_value(node, model)],
+        )
+        .unwrap();
+    }
+    // Node lain tidak ikut terbaca.
+    con
+      .execute(
+        "INSERT INTO kv(scope,key,value) VALUES('customModels',?1,?2)",
+        rusqlite::params![
+          custom_model_key("openai-compatible-chat-lain", "muse-9"),
+          custom_model_value("openai-compatible-chat-lain", "muse-9")
+        ],
+      )
+      .unwrap();
+    assert_eq!(
+      read_catalog_models(&con, node),
+      vec!["muse-1", "muse-6", "spark-auto"]
+    );
   }
 }

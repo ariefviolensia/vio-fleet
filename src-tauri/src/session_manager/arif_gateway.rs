@@ -97,7 +97,30 @@ impl SessionManager {
     app: &AppHandle,
   ) -> Result<crate::router_inject::RouterActionResult, String> {
     let (health, cfg) = self.router_health_and_cfg().await;
-    let notes = crate::router_inject::inject(&health, cfg.port, &cfg.token)?;
+    let include_spark = crate::spark_sidecar::SparkConfig::from_env().configured();
+    let mut notes =
+      crate::router_inject::inject(&health, cfg.port, &cfg.token, include_spark)?;
+    // Expose katalog Magpie otomatis sesudah inject, hanya bila
+    // Magpie terdeteksi dan 9router/muse-auto belum ada di
+    // katalognya. Gagal expose tidak menggagalkan inject.
+    {
+      let status = self.get_router_inject_status().await;
+      if status.magpie.detected && !status.magpie.muse_auto_in_catalog {
+        let mut models: Vec<String> =
+          status.combos.iter().map(|c| c.name.clone()).collect();
+        models.extend(status.models.iter().cloned());
+        if include_spark {
+          models.push(format!(
+            "{}/spark-auto",
+            crate::router_inject::ROUTER_PREFIX
+          ));
+        }
+        match crate::router_inject::expose_magpie(&models) {
+          Ok(mut n) => notes.append(&mut n),
+          Err(e) => notes.push(format!("auto-expose Magpie gagal: {e}")),
+        }
+      }
+    }
     let stamp = crate::router_inject::inject_stamp();
     {
       let mut locked = self.inner.lock().await;
